@@ -50,7 +50,16 @@ def decode_access_token(token: str) -> UUID:
         if payload["type"] != "access":
             raise err.InvalidAccessTokenError()
 
-        return UUID(payload["sub"])
+        sub = payload["sub"]
+
+        if not isinstance(sub, str):
+            raise err.InvalidAccessTokenError()
+
+        try:
+            return UUID(sub)
+        except ValueError as exc:
+            raise err.InvalidAccessTokenError() from exc
+
 
     except jwt.ExpiredSignatureError as exc:
         raise err.AccessTokenExpiredError() from exc
