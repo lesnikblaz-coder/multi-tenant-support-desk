@@ -24,6 +24,10 @@ class Settings(BaseSettings):
     TEST_DB_PORT: int
     TEST_DB_NAME: str
 
+    # SECURITY
+    SECRET_SIGNING_KEY: str
+    ACCESS_TOKEN_EXPIRY_MIN: int = 15
+
     # Alembic uses sync connections
     @property
     def sync_db_url(self) -> str:
