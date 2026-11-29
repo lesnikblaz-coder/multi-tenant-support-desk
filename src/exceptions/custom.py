@@ -9,3 +9,8 @@ class AccessTokenExpiredError(AppException):
 class InvalidAccessTokenError(AppException):
     status_code = 401
     detail = "Invalid access token."
+
+
+class EmailAlreadyExistsError(AppException):
+    status_code = 409
+    detail = "Email already exists."
