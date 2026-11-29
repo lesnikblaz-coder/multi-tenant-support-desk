@@ -1,4 +1,5 @@
 from pydantic import BaseModel, Field, EmailStr, SecretStr
+from uuid import UUID
 
 
 class UserCredentials(BaseModel):
@@ -12,3 +13,9 @@ class Login(UserCredentials):
 
 class Register(UserCredentials):
     pass
+
+
+class RegisterResponse(BaseModel):
+    id: UUID
+    email: EmailStr
+    is_active: bool
