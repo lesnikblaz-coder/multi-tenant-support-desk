@@ -1,10 +1,15 @@
-from pydantic import BaseModel, Field, EmailStr, SecretStr
+from pydantic import BaseModel, Field, EmailStr, SecretStr, field_validator
 from uuid import UUID
 
 
 class UserCredentials(BaseModel):
     email: EmailStr = Field(max_length=255)
     password: SecretStr = Field(min_length=8, max_length=128)
+
+    @field_validator("email")
+    @classmethod
+    def normalize_email(cls, email: str) -> str:
+        return email.lower()
 
 
 class Login(UserCredentials):
