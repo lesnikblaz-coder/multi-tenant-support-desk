@@ -44,7 +44,7 @@ def decode_access_token(token: str) -> UUID:
             jwt=token,
             key=settings.SECRET_SIGNING_KEY,
             algorithms=["HS256"],
-            options={"require": ["exp", "sub", "type"]}
+            options={"require": ["iat", "exp", "sub", "type"]}
         )
 
         if payload["type"] != "access":
