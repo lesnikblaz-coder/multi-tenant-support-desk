@@ -22,12 +22,12 @@ def verify_password(password: str, password_hash: str) -> bool:
 
 
 def create_access_token(user_id: UUID) -> str:
-    token_exp = datetime.now(timezone.utc) + timedelta(minutes=settings.ACCESS_TOKEN_EXPIRY_MIN)
+    current = datetime.now(timezone.utc)
 
     payload = {
         "sub": str(user_id),
-        "iat": datetime.now(timezone.utc),
-        "exp": token_exp,
+        "iat": current,
+        "exp": current + timedelta(minutes=settings.ACCESS_TOKEN_EXPIRY_MIN),
         "type": "access"
     }
 
