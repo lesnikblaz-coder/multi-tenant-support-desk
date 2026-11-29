@@ -12,7 +12,7 @@ from src.db.models.user import User
 from src.db.models.organization import Organization
 
 
-PROJECT_ROOT = Path(__file__).resolve().parents[1]
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
 
 test_async_engine = create_async_engine(
