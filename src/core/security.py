@@ -14,6 +14,9 @@ def hash_password(password: str) -> str:
     return pw_hash.hash(password)
 
 
+DUMMY_PASSWORD_HASH = hash_password("dummy-password")
+
+
 def verify_password(password: str, password_hash: str) -> bool:
     return pw_hash.verify(
         password=password,
