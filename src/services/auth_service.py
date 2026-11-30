@@ -1,13 +1,12 @@
 import asyncio
 
-from uuid import UUID
 from sqlalchemy.ext.asyncio import async_sessionmaker
 from sqlalchemy.exc import IntegrityError
 
 from src.repositories.user_repository import UserRepository
-from src.schemas.auth import UserCredentials, RegisterResponse
-from src.core.security import hash_password
-from src.exceptions.custom import EmailAlreadyExistsError
+from src.schemas.auth import UserCredentials, RegisterResponse, TokenResponse
+from src.core.security import hash_password, DUMMY_PASSWORD_HASH, verify_password, create_access_token
+from src.exceptions.custom import EmailAlreadyExistsError, InvalidCredentialsError
 from src.db.models.user import User
 
 
@@ -49,4 +48,39 @@ class AuthService:
             id=user.id,
             email=user.email,
             is_active=user.is_active
+        )
+
+    async def login(self, data: UserCredentials) -> TokenResponse:
+        # Use a short-lived session to retrieve the user.
+        async with self.session_factory() as session:
+            repo = UserRepository(session)
+
+            user = await repo.get_by_email(data.email)
+
+        # Use a dummy hash for nonexistent users to mitigate
+        # timing-based user enumeration attacks.
+        password_hash = (
+            user.password_hash if user
+            else DUMMY_PASSWORD_HASH
+        )
+
+        # Verify the password in a separate thread to avoid
+        # blocking the event loop.
+        is_valid = await asyncio.to_thread(
+            verify_password,
+            data.password.get_secret_value(),
+            password_hash
+        )
+
+        if (
+                user is None
+                or not user.is_active
+                or not is_valid
+        ):
+            raise InvalidCredentialsError()
+
+        access_token = create_access_token(user.id)
+
+        return TokenResponse(
+            access_token=access_token
         )
