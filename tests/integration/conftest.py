@@ -1,5 +1,6 @@
 import pytest
 import pytest_asyncio
+import httpx
 
 from sqlalchemy import NullPool
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
@@ -10,10 +11,11 @@ from pathlib import Path
 from src.core.config import settings
 from src.db.models.user import User
 from src.db.models.organization import Organization
-
+from src.main import app
+from src.api.dependencies import _get_auth_service
+from src.services.auth_service import AuthService
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
-
 
 test_async_engine = create_async_engine(
     url=settings.test_async_db_url,
@@ -31,6 +33,7 @@ async def setup_database():
 
     try:
         yield
+
     finally:
         command.downgrade(alembic_config, "base")
 
@@ -70,3 +73,23 @@ def organization_factory():
         return Organization(name=name)
 
     return _create_org
+
+
+@pytest_asyncio.fixture
+async def client(test_session_factory):
+    def _override_auth_service() -> AuthService:
+        return AuthService(
+            session_factory=test_session_factory
+        )
+
+    app.dependency_overrides[_get_auth_service] = _override_auth_service
+
+    try:
+        async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app),
+                base_url="http://test"
+        ) as client:
+            yield client
+
+    finally:
+        app.dependency_overrides.clear()
