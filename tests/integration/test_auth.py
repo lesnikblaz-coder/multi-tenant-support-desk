@@ -1,9 +1,6 @@
-import pytest
-
 from uuid import UUID
-from pydantic import SecretStr
 
-from src.schemas.auth import Register, RegisterResponse
+from src.schemas.auth import RegisterResponse
 from src.repositories.user_repository import UserRepository
 from src.core.security import verify_password
 
@@ -15,24 +12,21 @@ async def test_successful_registration(
 ) -> None:
     """Test successful registration returns 201, correct email,
     generated UUID and active status"""
-    payload = Register(
-        email="test@example.com",
-        password=SecretStr("randomtest123")
-    )
+    payload = {
+        "email": "test@example.com",
+        "password": "randomtest123"
+    }
 
     response = await client.post(
         url=V1AUTH_PREFIX + "/register",
-        json={
-            "email": payload.email,
-            "password": payload.password.get_secret_value()
-        }
+        json=payload
     )
 
     assert response.status_code == 201
     data = RegisterResponse.model_validate(response.json())
 
     assert isinstance(data.id, UUID)
-    assert data.email == payload.email
+    assert data.email == payload["email"]
     assert data.is_active is True
 
 
@@ -46,17 +40,14 @@ async def test_registered_user_is_persisted(
     register_email = "test@example.com"
     register_pw = "randomtest123"
 
-    payload = Register(
-        email=register_email,
-        password=SecretStr(register_pw)
-    )
+    payload = {
+        "email": register_email,
+        "password": register_pw
+    }
 
     response = await client.post(
         url=V1AUTH_PREFIX + "/register",
-        json={
-            "email": payload.email,
-            "password": payload.password.get_secret_value()
-        }
+        json=payload
     )
 
     assert response.status_code == 201
@@ -79,20 +70,14 @@ async def test_duplicate_email_rejected(
         client
 ) -> None:
     """Duplicate email registration returns 409"""
-    register_email = "test@example.com"
-    register_pw = "randomtest123"
-
-    payload = Register(
-        email=register_email,
-        password=SecretStr(register_pw)
-    )
+    payload = {
+        "email": "test@example.com",
+        "password": "randomtest123"
+    }
 
     response = await client.post(
         url=V1AUTH_PREFIX + "/register",
-        json={
-            "email": payload.email,
-            "password": payload.password.get_secret_value()
-        }
+        json=payload
     )
 
     assert response.status_code == 201
@@ -100,10 +85,7 @@ async def test_duplicate_email_rejected(
     # Duplicate email error (409)
     response = await client.post(
         url=V1AUTH_PREFIX + "/register",
-        json={
-            "email": payload.email,
-            "password": payload.password.get_secret_value()
-        }
+        json=payload
     )
 
     assert response.status_code == 409
@@ -114,20 +96,14 @@ async def test_case_insensitive_duplicate_email(
 ) -> None:
     """Registration with a duplicate email with different capitalizations
     still returns 409"""
-    register_email = "test@example.com"
-    register_pw = "randomtest123"
-
-    payload = Register(
-        email=register_email,
-        password=SecretStr(register_pw)
-    )
+    payload = {
+        "email": "test@example.com",
+        "password": "randomtest123"
+    }
 
     response = await client.post(
         url=V1AUTH_PREFIX + "/register",
-        json={
-            "email": payload.email,
-            "password": payload.password.get_secret_value()
-        }
+        json=payload
     )
 
     assert response.status_code == 201
@@ -137,7 +113,7 @@ async def test_case_insensitive_duplicate_email(
         url=V1AUTH_PREFIX + "/register",
         json={
             "email": "TEst@EXamPLE.CoM",
-            "password": payload.password.get_secret_value()
+            "password": payload["password"]
         }
     )
 
@@ -180,20 +156,14 @@ async def test_password_hash_not_exposed(
         client
 ) -> None:
     """Verify that neither the password nor password_hash is present in the response."""
-    register_email = "test@example.com"
-    register_pw = "randomtest123"
-
-    payload = Register(
-        email=register_email,
-        password=SecretStr(register_pw)
-    )
+    payload = {
+        "email": "test@example.com",
+        "password": "randomtest123"
+    }
 
     response = await client.post(
         url=V1AUTH_PREFIX + "/register",
-        json={
-            "email": payload.email,
-            "password": payload.password.get_secret_value()
-        }
+        json=payload
     )
 
     assert response.status_code == 201
@@ -202,7 +172,7 @@ async def test_password_hash_not_exposed(
 
     assert "password" not in data
     assert "password_hash" not in data
-    assert register_pw not in response.text
+    assert payload["password"] not in response.text
 
     RegisterResponse.model_validate(data)
 
