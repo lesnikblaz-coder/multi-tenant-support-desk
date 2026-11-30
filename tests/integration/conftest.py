@@ -23,8 +23,8 @@ test_async_engine = create_async_engine(
 )
 
 
-@pytest_asyncio.fixture(scope="session", loop_scope="session", autouse=True)
-async def setup_database():
+@pytest.fixture(scope="session", autouse=True)
+def setup_database():
     alembic_config = Config(str(PROJECT_ROOT / "alembic.ini"))
 
     alembic_config.attributes["database_url"] = settings.test_sync_db_url
