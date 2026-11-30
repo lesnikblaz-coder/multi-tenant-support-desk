@@ -14,3 +14,10 @@ class InvalidAccessTokenError(AppException):
 class EmailAlreadyExistsError(AppException):
     status_code = 409
     detail = "Email already exists."
+
+
+class InvalidCredentialsError(AppException):
+    """Raised when authentication fails without revealing the specific reason."""
+
+    status_code = 401
+    detail = "Invalid credentials."
