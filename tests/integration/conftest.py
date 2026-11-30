@@ -14,6 +14,8 @@ from src.db.models.organization import Organization
 from src.main import app
 from src.api.dependencies import _get_auth_service
 from src.services.auth_service import AuthService
+from src.repositories.user_repository import UserRepository
+from src.core.security import hash_password
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
@@ -93,3 +95,30 @@ async def client(test_session_factory):
 
     finally:
         app.dependency_overrides.clear()
+
+
+@pytest.fixture(scope="session")
+def test_password_hash():
+    password = "real-test-password123"
+
+    return password, hash_password(password)
+
+
+@pytest_asyncio.fixture
+async def db_saved_user_hashed_pw(
+        test_session_factory,
+        test_password_hash
+) -> tuple[User, str]:
+    pw, hashed_pw = test_password_hash
+
+    user = User(
+        email="test@example.com",
+        password_hash=hashed_pw
+    )
+
+    async with test_session_factory.begin() as session:
+        repo = UserRepository(session)
+
+        repo.add_user(user)
+
+    return user, pw
