@@ -2,7 +2,7 @@ from fastapi import APIRouter, status
 
 from src.schemas.auth import (
     Register,
-    RegisterResponse,
+    UserResponse,
     Login,
     TokenResponse
 )
@@ -14,8 +14,8 @@ v1auth = APIRouter(
 )
 
 
-@v1auth.post("/register", response_model=RegisterResponse, status_code=status.HTTP_201_CREATED)
-async def register(service: AuthServiceDep, data: Register) -> RegisterResponse:
+@v1auth.post("/register", response_model=UserResponse, status_code=status.HTTP_201_CREATED)
+async def register(service: AuthServiceDep, data: Register) -> UserResponse:
     """User registration."""
     return await service.register(data)
 
