@@ -2,7 +2,7 @@ from uuid import UUID
 from sqlalchemy import update
 from unittest.mock import patch
 
-from src.schemas.auth import RegisterResponse, TokenResponse
+from src.schemas.auth import UserResponse, TokenResponse
 from src.repositories.user_repository import UserRepository
 from src.core.security import verify_password, decode_access_token, DUMMY_PASSWORD_HASH
 from src.db.models.user import User
@@ -26,7 +26,7 @@ async def test_successful_registration(
     )
 
     assert response.status_code == 201
-    data = RegisterResponse.model_validate(response.json())
+    data = UserResponse.model_validate(response.json())
 
     assert isinstance(data.id, UUID)
     assert data.email == payload["email"]
@@ -54,7 +54,7 @@ async def test_registered_user_is_persisted(
     )
 
     assert response.status_code == 201
-    data = RegisterResponse.model_validate(response.json())
+    data = UserResponse.model_validate(response.json())
 
     async with test_session_factory.begin() as session:
         repo = UserRepository(session)
@@ -177,7 +177,7 @@ async def test_password_hash_not_exposed(
     assert "password_hash" not in data
     assert payload["password"] not in response.text
 
-    RegisterResponse.model_validate(data)
+    UserResponse.model_validate(data)
 
     assert set(data.keys()) == {
         "id",

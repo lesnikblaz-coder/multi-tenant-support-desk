@@ -4,7 +4,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker
 from sqlalchemy.exc import IntegrityError
 
 from src.repositories.user_repository import UserRepository
-from src.schemas.auth import UserCredentials, RegisterResponse, TokenResponse
+from src.schemas.auth import UserCredentials, UserResponse, TokenResponse
 from src.core import security
 from src.exceptions.custom import EmailAlreadyExistsError, InvalidCredentialsError, InvalidAccessTokenError
 from src.db.models.user import User
@@ -14,7 +14,7 @@ class AuthService:
     def __init__(self, session_factory: async_sessionmaker):
         self.session_factory = session_factory
 
-    async def register(self, data: UserCredentials) -> RegisterResponse:
+    async def register(self, data: UserCredentials) -> UserResponse:
         # Hash password outside the database connection and on a separate thread to not block the event-loop (argon2 also releases the GIL)
         hashed_pw = await asyncio.to_thread(
             security.hash_password,
@@ -44,7 +44,7 @@ class AuthService:
 
             raise
 
-        return RegisterResponse(
+        return UserResponse(
             id=user.id,
             email=user.email,
             is_active=user.is_active

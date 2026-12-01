@@ -20,7 +20,7 @@ class Register(UserCredentials):
     pass
 
 
-class RegisterResponse(BaseModel):
+class UserResponse(BaseModel):
     id: UUID
     email: EmailStr
     is_active: bool
