@@ -5,6 +5,7 @@ class AppException(Exception):
 
     status_code = 500
     detail = "An unexpected error occurred."
+    headers: dict[str, str] | None = None
 
     def __init(self, detail: str | None = None):
         self.detail = detail or self.detail

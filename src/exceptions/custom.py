@@ -4,11 +4,13 @@ from src.exceptions.base import AppException
 class AccessTokenExpiredError(AppException):
     status_code = 401
     detail = "Access token has expired."
+    headers = {"WWW-Authenticate": "Bearer"}
 
 
 class InvalidAccessTokenError(AppException):
     status_code = 401
     detail = "Invalid access token."
+    headers = {"WWW-Authenticate": "Bearer"}
 
 
 class EmailAlreadyExistsError(AppException):
