@@ -3,9 +3,9 @@ from fastapi import Depends
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 
 from src.db.base import async_session_factory
-from src.db.models.user import User
 from src.exceptions.custom import InvalidAccessTokenError
 from src.services.auth_service import AuthService
+from src.schemas.auth import AuthenticatedUser
 
 bearer_scheme = HTTPBearer(auto_error=False)
 
@@ -24,11 +24,16 @@ TokenDep = Annotated[HTTPAuthorizationCredentials | None, Depends(bearer_scheme)
 async def _get_current_user(
         token: TokenDep,
         service: AuthServiceDep
-) -> User:
+) -> AuthenticatedUser:
     if token is None:
         raise InvalidAccessTokenError()
 
-    return await service.get_user_from_token(token.credentials)
+    user = await service.get_user_from_token(token.credentials)
 
+    return AuthenticatedUser(
+        id=user.id,
+        email=user.email,
+        is_active=user.is_active
+    )
 
-CurrentUserDep = Annotated[User, Depends(_get_current_user)]
+CurrentUserDep = Annotated[AuthenticatedUser, Depends(_get_current_user)]

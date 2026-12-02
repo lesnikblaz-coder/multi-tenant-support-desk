@@ -26,6 +26,12 @@ class UserResponse(BaseModel):
     is_active: bool
 
 
+class AuthenticatedUser(BaseModel):
+    id: UUID
+    email: EmailStr
+    is_active: bool
+
+
 class TokenResponse(BaseModel):
     access_token: str
     token_type: str = "bearer"
