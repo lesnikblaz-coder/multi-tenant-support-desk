@@ -1,4 +1,6 @@
 import jwt
+import secrets
+import hashlib
 
 from uuid import UUID
 from pwdlib import PasswordHash
@@ -69,3 +71,13 @@ def decode_access_token(token: str) -> UUID:
 
     except jwt.InvalidTokenError as exc:
         raise err.InvalidAccessTokenError() from exc
+
+
+def generate_refresh_token() -> str:
+    return secrets.token_urlsafe(32)
+
+
+def hash_refresh_token(token: str) -> str:
+    return hashlib.sha256(
+        token.encode("utf-8")
+    ).hexdigest()
