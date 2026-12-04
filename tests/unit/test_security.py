@@ -2,6 +2,7 @@ import jwt
 import pytest
 import base64
 import json
+import string
 
 from uuid import uuid4
 from datetime import datetime, timezone, timedelta
@@ -121,7 +122,7 @@ def test_jwt_signed_with_a_different_secret_is_rejected():
     now = datetime.now(timezone.utc)
 
     token = jwt.encode(
-        payload = {
+        payload={
             "sub": str(user_id),
             "iat": now,
             "exp": now + timedelta(minutes=settings.ACCESS_TOKEN_EXPIRY_MIN),
@@ -206,3 +207,37 @@ def test_disallowed_algorithm_is_rejected():
 
     with pytest.raises(err.InvalidAccessTokenError):
         s.decode_access_token(token)
+
+
+def test_generated_refresh_token_nonempty_string() -> None:
+    token = s.generate_refresh_token()
+
+    assert isinstance(token, str)
+    assert len(token) > 0
+
+
+def test_independently_generated_tokens_differ() -> None:
+    assert s.generate_refresh_token() != s.generate_refresh_token()
+
+
+def test_hashing_same_token_produces_same_digest() -> None:
+    token = "test-token"
+
+    assert s.hash_refresh_token(token) == s.hash_refresh_token(token)
+
+
+def test_hashing_different_tokens_produces_different_digests() -> None:
+    assert s.hash_refresh_token("token1") != s.hash_refresh_token("token2")
+
+
+def test_hash_matches_known_sha256_digest() -> None:
+    # Known sha256 hash for 'hello'
+    expected = "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"
+
+    assert s.hash_refresh_token("hello") == expected
+
+
+def test_generated_Refresh_token_is_url_safe() -> None:
+    allowed = string.ascii_letters + string.digits + "-_"
+
+    assert all(c in allowed for c in s.generate_refresh_token())
