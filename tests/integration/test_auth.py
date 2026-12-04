@@ -1,11 +1,18 @@
-from uuid import UUID
-from sqlalchemy import update
+import pytest
+
+from uuid import UUID, uuid4
+from sqlalchemy import update, select
+from sqlalchemy.exc import IntegrityError
 from unittest.mock import patch
+from datetime import datetime, timezone, timedelta
 
 from src.schemas.auth import UserResponse, TokenResponse
 from src.repositories.user_repository import UserRepository
 from src.core.security import verify_password, decode_access_token, DUMMY_PASSWORD_HASH
 from src.db.models.user import User
+from src.db.models.refresh_token import RefreshToken
+from src.core import security
+from src.core.config import settings
 
 V1AUTH_PREFIX = "/v1/auth"
 
@@ -425,3 +432,153 @@ async def test_nonexistent_user_uses_dummy_hash(
         "randompassword123",
         DUMMY_PASSWORD_HASH
     )
+
+
+async def test_user_can_have_multiple_refresh_tokens(
+        db_saved_user_hashed_pw,
+        test_session_factory
+) -> None:
+    """Ensure a user can maintain independent sessions across multiple devices."""
+    user, _ = db_saved_user_hashed_pw
+    current = datetime.now(timezone.utc)
+
+    token1 = RefreshToken(
+        user_id=user.id,
+        token_hash=security.hash_refresh_token("token1"),
+        created_at=current,
+        expires_at=current + timedelta(days=settings.REFRESH_TOKEN_EXPIRY_DAYS),
+    )
+
+    token2 = RefreshToken(
+        user_id=user.id,
+        token_hash=security.hash_refresh_token("token2"),
+        created_at=current,
+        expires_at=current + timedelta(days=settings.REFRESH_TOKEN_EXPIRY_DAYS),
+    )
+
+    async with test_session_factory.begin() as session:
+        session.add_all([token1, token2])
+
+    async with test_session_factory() as session:
+        result = await session.execute(
+            select(RefreshToken)
+            .where(RefreshToken.user_id == user.id)
+        )
+
+        tokens = result.scalars().all()
+
+    assert len(tokens) == 2
+
+
+async def test_duplicate_token_hashes_are_rejected(
+        db_saved_user_hashed_pw,
+        test_session_factory
+) -> None:
+    user, _ = db_saved_user_hashed_pw
+    current = datetime.now(timezone.utc)
+
+    token_hash = security.hash_refresh_token("token")
+
+    token1 = RefreshToken(
+        user_id=user.id,
+        token_hash=token_hash,
+        created_at=current,
+        expires_at=current + timedelta(days=settings.REFRESH_TOKEN_EXPIRY_DAYS),
+    )
+
+    token2 = RefreshToken(
+        user_id=user.id,
+        token_hash=token_hash,
+        created_at=current,
+        expires_at=current + timedelta(days=settings.REFRESH_TOKEN_EXPIRY_DAYS),
+    )
+
+    async with test_session_factory.begin() as session:
+        session.add(token1)
+
+    with pytest.raises(IntegrityError) as exc_info:
+        async with test_session_factory.begin() as session:
+            session.add(token2)
+
+    assert exc_info.value.orig.sqlstate == "23505"
+
+
+async def test_refresh_token_referencing_a_nonexistent_user_is_rejected(
+        test_session_factory
+) -> None:
+    current = datetime.now(timezone.utc)
+
+    token = RefreshToken(
+        user_id=uuid4(),
+        token_hash=security.hash_refresh_token("token"),
+        created_at=current,
+        expires_at=current + timedelta(days=settings.REFRESH_TOKEN_EXPIRY_DAYS),
+    )
+
+    with pytest.raises(IntegrityError) as exc_info:
+        async with test_session_factory.begin() as session:
+            session.add(token)
+
+    assert exc_info.value.orig.sqlstate == "23503"
+
+
+async def test_expiration_before_or_equal_to_creation_is_rejected(
+        db_saved_user_hashed_pw,
+        test_session_factory
+) -> None:
+    user, _ = db_saved_user_hashed_pw
+    current = datetime.now(timezone.utc)
+
+    token1 = RefreshToken(
+        user_id=user.id,
+        token_hash=security.hash_refresh_token("token"),
+        created_at=current,
+        expires_at=current - timedelta(hours=2),
+    )
+
+    with pytest.raises(IntegrityError):
+        async with test_session_factory.begin() as session:
+            session.add(token1)
+
+    token2 = RefreshToken(
+        user_id=user.id,
+        token_hash=security.hash_refresh_token("token"),
+        created_at=current,
+        expires_at=current,
+    )
+
+    with pytest.raises(IntegrityError) as exc_info:
+        async with test_session_factory.begin() as session:
+            session.add(token2)
+
+    assert exc_info.value.orig.sqlstate == "23514"
+
+
+async def test_revocation_before_creation_is_rejected(
+        db_saved_user_hashed_pw,
+        test_session_factory
+) -> None:
+    user, _ = db_saved_user_hashed_pw
+    current = datetime.now(timezone.utc)
+
+    token = RefreshToken(
+        user_id=user.id,
+        token_hash=security.hash_refresh_token("token"),
+        created_at=current,
+        expires_at=current + timedelta(days=settings.REFRESH_TOKEN_EXPIRY_DAYS),
+    )
+
+    async with test_session_factory.begin() as session:
+        session.add(token)
+
+    with pytest.raises(IntegrityError) as exc_info:
+        async with test_session_factory.begin() as session:
+            await session.execute(
+                update(RefreshToken)
+                .where(RefreshToken.user_id == user.id)
+                .values(
+                    revoked_at=current - timedelta(hours=2)
+                )
+            )
+
+    assert exc_info.value.orig.sqlstate == "23514"
