@@ -1,17 +1,12 @@
 import asyncio
 
 from uuid import UUID
-from sqlalchemy.ext.asyncio import async_sessionmaker
-from sqlalchemy.exc import IntegrityError
 from datetime import datetime, timezone, timedelta
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import async_sessionmaker
 
-from src.repositories.user_repository import UserRepository
-from src.repositories.refresh_token_repository import RefreshTokenRepository
-from src.schemas.auth import (
-    UserCredentials,
-    UserResponse,
-    TokenPair
-)
+from src.core import security
+from src.core.config import settings
 from src.core.security import (
     verify_password,
     hash_password,
@@ -19,16 +14,21 @@ from src.core.security import (
     create_access_token,
     decode_access_token
 )
+from src.db.models.refresh_token import RefreshToken
+from src.db.models.user import User
 from src.exceptions.custom import (
     EmailAlreadyExistsError,
     InvalidCredentialsError,
     InvalidAccessTokenError,
     InvalidRefreshTokenError
 )
-from src.db.models.user import User
-from src.db.models.refresh_token import RefreshToken
-from src.core import security
-from src.core.config import settings
+from src.repositories.refresh_token_repository import RefreshTokenRepository
+from src.repositories.user_repository import UserRepository
+from src.schemas.auth import (
+    UserCredentials,
+    UserResponse,
+    TokenPair
+)
 
 
 class AuthService:
@@ -36,7 +36,8 @@ class AuthService:
         self.session_factory = session_factory
 
     async def register(self, data: UserCredentials) -> UserResponse:
-        # Hash password outside the database connection and on a separate thread to not block the event-loop (argon2 also releases the GIL)
+        # Hash password outside the database connection and on a separate
+        # thread to not block the event-loop (argon2 also releases the GIL)
         hashed_pw = await asyncio.to_thread(
             hash_password,
             data.password.get_secret_value()
@@ -106,7 +107,7 @@ class AuthService:
             refresh_token_repo = RefreshTokenRepository(session)
 
             # Lock the user row to prevent concurrent account changes
-            # during revalidation and token persistence.
+            # during revalidation and token persistence
             user = await user_repo.get_by_id_for_update(user.id)
 
             if (
@@ -121,7 +122,7 @@ class AuthService:
 
             refresh_token_repo.add(refresh_token_obj)
 
-        # Return credentials only after successful transaction commit.
+        # Return credentials only after successful transaction commit
         return TokenPair(
             access_token=access_token,
             refresh_token=refresh_token,
@@ -129,6 +130,7 @@ class AuthService:
         )
 
     async def refresh(self, refresh_token: str | None) -> TokenPair:
+        """Atomically rotate a valid refresh token for an active user."""
         if refresh_token is None:
             raise InvalidRefreshTokenError()
 
@@ -138,26 +140,38 @@ class AuthService:
             refresh_repo = RefreshTokenRepository(session)
             user_repo = UserRepository(session)
 
-            db_token = await refresh_repo.get_by_hash_for_update(token_hash)
+            # Retrieve the owner ID without locking or loading
+            # the refresh token ORM object into the identity map
+            user_id = await refresh_repo.get_user_id_by_hash(token_hash)
 
-            if (
-                    db_token is None
-                    or db_token.revoked_at is not None
-            ):
+            if user_id is None:
                 raise InvalidRefreshTokenError()
 
-            user = await user_repo.get_by_id_for_update(db_token.user_id)
-
-            current = datetime.now(timezone.utc)
+            # Always acquire the user lock before the refresh token
+            # lock to maintain consistent lock ordering to prevent deadlocks
+            user = await user_repo.get_by_id_for_update(user_id)
 
             if (
                     user is None
                     or user.is_active is False
+            ):
+                raise InvalidRefreshTokenError()
 
+            # Retrieve and validate the current token state after
+            # acquiring the required locks
+            db_token = await refresh_repo.get_by_hash_for_update(token_hash)
+
+            current = datetime.now(timezone.utc)
+
+            if (
+                    db_token is None
+                    or db_token.revoked_at is not None
                     or db_token.expires_at <= current
             ):
                 raise InvalidRefreshTokenError()
 
+            # Revoke the old token and persist its replacement
+            # within the same transaction
             db_token.revoked_at = current
 
             preserved_expiry = {
@@ -173,6 +187,7 @@ class AuthService:
 
             refresh_repo.add(refresh_token_obj)
 
+        # Issue credentials only after successful transaction commit
         return TokenPair(
             access_token=access_token,
             refresh_token=refresh_token,
