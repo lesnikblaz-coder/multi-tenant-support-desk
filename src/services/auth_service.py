@@ -22,7 +22,8 @@ from src.core.security import (
 from src.exceptions.custom import (
     EmailAlreadyExistsError,
     InvalidCredentialsError,
-    InvalidAccessTokenError
+    InvalidAccessTokenError,
+    InvalidRefreshTokenError
 )
 from src.db.models.user import User
 from src.db.models.refresh_token import RefreshToken
@@ -127,6 +128,57 @@ class AuthService:
             refresh_expires_at=refresh_expires_at
         )
 
+    async def refresh(self, refresh_token: str | None) -> TokenPair:
+        if refresh_token is None:
+            raise InvalidRefreshTokenError()
+
+        token_hash = security.hash_refresh_token(refresh_token)
+
+        async with self.session_factory.begin() as session:
+            refresh_repo = RefreshTokenRepository(session)
+            user_repo = UserRepository(session)
+
+            db_token = await refresh_repo.get_by_hash_for_update(token_hash)
+
+            if (
+                    db_token is None
+                    or db_token.revoked_at is not None
+            ):
+                raise InvalidRefreshTokenError()
+
+            user = await user_repo.get_by_id_for_update(db_token.user_id)
+
+            current = datetime.now(timezone.utc)
+
+            if (
+                    user is None
+                    or user.is_active is False
+
+                    or db_token.expires_at <= current
+            ):
+                raise InvalidRefreshTokenError()
+
+            db_token.revoked_at = current
+
+            preserved_expiry = {
+                "current": current,
+                "expires_at": db_token.expires_at
+            }
+
+            access_token = create_access_token(db_token.user_id)
+            refresh_token, refresh_token_obj, refresh_expires_at = self._build_refresh_token(
+                db_token.user_id,
+                preserved_expiry=preserved_expiry
+            )
+
+            refresh_repo.add(refresh_token_obj)
+
+        return TokenPair(
+            access_token=access_token,
+            refresh_token=refresh_token,
+            refresh_expires_at=refresh_expires_at
+        )
+
     async def get_user_from_token(self, token: str) -> User:
         user_id = decode_access_token(token)
 
@@ -144,13 +196,21 @@ class AuthService:
         return user
 
     @staticmethod
-    def _build_refresh_token(user_id: UUID) -> tuple[str, RefreshToken, datetime]:
+    def _build_refresh_token(
+            user_id: UUID,
+            *,
+            preserved_expiry: dict[str, datetime] | None = None
+    ) -> tuple[str, RefreshToken, datetime]:
         """Build a refresh token and its persistence model without saving it."""
         refresh_token = security.generate_refresh_token()
         token_hash = security.hash_refresh_token(refresh_token)
 
-        current = datetime.now(timezone.utc)
-        expires_at = current + timedelta(days=settings.REFRESH_TOKEN_EXPIRY_DAYS)
+        if preserved_expiry:
+            current = preserved_expiry["current"]
+            expires_at = preserved_expiry["expires_at"]
+        else:
+            current = datetime.now(timezone.utc)
+            expires_at = current + timedelta(days=settings.REFRESH_TOKEN_EXPIRY_DAYS)
 
         refresh_token_obj = RefreshToken(
             user_id=user_id,
