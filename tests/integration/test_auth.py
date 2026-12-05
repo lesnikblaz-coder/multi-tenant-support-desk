@@ -13,8 +13,7 @@ from src.db.models.user import User
 from src.db.models.refresh_token import RefreshToken
 from src.core import security
 from src.core.config import settings
-
-V1AUTH_PREFIX = "/v1/auth"
+from src.api.v1.auth import AUTH_V1_PREFIX
 
 
 async def test_successful_registration(
@@ -28,7 +27,7 @@ async def test_successful_registration(
     }
 
     response = await client.post(
-        url=V1AUTH_PREFIX + "/register",
+        url=AUTH_V1_PREFIX + "/register",
         json=payload
     )
 
@@ -56,7 +55,7 @@ async def test_registered_user_is_persisted(
     }
 
     response = await client.post(
-        url=V1AUTH_PREFIX + "/register",
+        url=AUTH_V1_PREFIX + "/register",
         json=payload
     )
 
@@ -86,7 +85,7 @@ async def test_duplicate_email_rejected(
     }
 
     response = await client.post(
-        url=V1AUTH_PREFIX + "/register",
+        url=AUTH_V1_PREFIX + "/register",
         json=payload
     )
 
@@ -94,7 +93,7 @@ async def test_duplicate_email_rejected(
 
     # Duplicate email error (409)
     response = await client.post(
-        url=V1AUTH_PREFIX + "/register",
+        url=AUTH_V1_PREFIX + "/register",
         json=payload
     )
 
@@ -112,7 +111,7 @@ async def test_case_insensitive_duplicate_email(
     }
 
     response = await client.post(
-        url=V1AUTH_PREFIX + "/register",
+        url=AUTH_V1_PREFIX + "/register",
         json=payload
     )
 
@@ -120,7 +119,7 @@ async def test_case_insensitive_duplicate_email(
 
     # Duplicate email error (409)
     response = await client.post(
-        url=V1AUTH_PREFIX + "/register",
+        url=AUTH_V1_PREFIX + "/register",
         json={
             "email": "TEst@EXamPLE.CoM",
             "password": payload["password"]
@@ -136,7 +135,7 @@ async def test_invalid_email_rejected(
     """Invalid email format gets rejected"""
 
     response = await client.post(
-        url=V1AUTH_PREFIX + "/register",
+        url=AUTH_V1_PREFIX + "/register",
         json={
             "email": "invalidemail",
             "password": "testpassword123"
@@ -152,7 +151,7 @@ async def test_short_password_rejected(
     """Passwords shorter than the minimum length are rejected."""
 
     response = await client.post(
-        url=V1AUTH_PREFIX + "/register",
+        url=AUTH_V1_PREFIX + "/register",
         json={
             "email": "test@example.com",
             "password": "123"
@@ -172,7 +171,7 @@ async def test_password_hash_not_exposed(
     }
 
     response = await client.post(
-        url=V1AUTH_PREFIX + "/register",
+        url=AUTH_V1_PREFIX + "/register",
         json=payload
     )
 
@@ -200,7 +199,7 @@ async def test_successful_login(
     user, pw = db_saved_user_hashed_pw
 
     response = await client.post(
-        url=V1AUTH_PREFIX + "/login",
+        url=AUTH_V1_PREFIX + "/login",
         json={
             "email": user.email,
             "password": pw
@@ -224,7 +223,7 @@ async def test_login_with_wrong_password(
     user, _ = db_saved_user_hashed_pw
 
     response = await client.post(
-        url=V1AUTH_PREFIX + "/login",
+        url=AUTH_V1_PREFIX + "/login",
         json={
             "email": user.email,
             "password": "invalid-pw"
@@ -241,7 +240,7 @@ async def test_login_with_nonexistent_email(
     user, pw = db_saved_user_hashed_pw
 
     response = await client.post(
-        url=V1AUTH_PREFIX + "/login",
+        url=AUTH_V1_PREFIX + "/login",
         json={
             "email": "nonexistent@email.com",
             "password": pw
@@ -272,7 +271,7 @@ async def test_login_with_inactive_user(
         user = result.scalar_one()
 
     response = await client.post(
-        url=V1AUTH_PREFIX + "/login",
+        url=AUTH_V1_PREFIX + "/login",
         json={
             "email": user.email,
             "password": pw
@@ -292,7 +291,7 @@ async def test_login_with_different_email_capitalization(
     diff_email_capitalization = "tEST@eXAMpLe.cOM"
 
     response = await client.post(
-        url=V1AUTH_PREFIX + "/login",
+        url=AUTH_V1_PREFIX + "/login",
         json={
             "email": diff_email_capitalization,
             "password": pw
@@ -316,7 +315,7 @@ async def test_login_failures_return_identical_responses(
 ) -> None:
     # """Non-existent user"""
     response = await client.post(
-        url=V1AUTH_PREFIX + "/login",
+        url=AUTH_V1_PREFIX + "/login",
         json={
             "email": "nonexistent@gmail.com",
             "password": "nonexistent"
@@ -335,7 +334,7 @@ async def test_login_failures_return_identical_responses(
     user, pw = db_saved_user_hashed_pw
 
     response = await client.post(
-        url=V1AUTH_PREFIX + "/login",
+        url=AUTH_V1_PREFIX + "/login",
         json={
             "email": user.email,
             "password": "invalid-password"
@@ -365,7 +364,7 @@ async def test_login_failures_return_identical_responses(
         user = result.scalar_one()
 
     response = await client.post(
-        url=V1AUTH_PREFIX + "/login",
+        url=AUTH_V1_PREFIX + "/login",
         json={
             "email": user.email,
             "password": pw
@@ -390,7 +389,7 @@ async def test_login_token_contains_correct_subject(
     user, pw = db_saved_user_hashed_pw
 
     response = await client.post(
-        url=V1AUTH_PREFIX + "/login",
+        url=AUTH_V1_PREFIX + "/login",
         json={
             "email": user.email,
             "password": pw
@@ -419,7 +418,7 @@ async def test_nonexistent_user_uses_dummy_hash(
             wraps=verify_password
     ) as spy:
         response = await client.post(
-            url=V1AUTH_PREFIX + "/login",
+            url=AUTH_V1_PREFIX + "/login",
             json={
                 "email": "nonexistent@example.com",
                 "password": "randompassword123"
@@ -582,3 +581,275 @@ async def test_revocation_before_creation_is_rejected(
             )
 
     assert exc_info.value.orig.sqlstate == "23514"
+
+
+async def test_successful_login_sets_the_refresh_token_cookie(
+        client,
+        db_saved_user_hashed_pw
+) -> None:
+    user, pw = db_saved_user_hashed_pw
+
+    response = await client.post(
+        url=AUTH_V1_PREFIX + "/login",
+        json={
+            "email": user.email,
+            "password": pw
+        }
+    )
+
+    assert response.status_code == 200
+
+    cookie = response.cookies.get(settings.REFRESH_TOKEN_COOKIE_ALIAS)
+
+    assert cookie is not None
+    assert cookie != ""
+
+
+async def test_assert_cookie_has_appropriate_security_attributes(
+        client,
+        db_saved_user_hashed_pw
+) -> None:
+    user, pw = db_saved_user_hashed_pw
+
+    response = await client.post(
+        url=AUTH_V1_PREFIX + "/login",
+        json={
+            "email": user.email,
+            "password": pw
+        }
+    )
+
+    assert response.status_code == 200
+
+    cookie_header = response.headers["set-cookie"].lower()
+
+    assert "httponly" in cookie_header
+    assert "secure" in cookie_header
+    assert "samesite=strict" in cookie_header
+    assert "path=/v1/auth" in cookie_header
+    assert "max-age=" in cookie_header
+
+
+async def test_hash_of_received_refresh_token_matches_persisted_record(
+        client,
+        db_saved_user_hashed_pw,
+        test_session_factory
+) -> None:
+    user, pw = db_saved_user_hashed_pw
+
+    response = await client.post(
+        url=AUTH_V1_PREFIX + "/login",
+        json={
+            "email": user.email,
+            "password": pw
+        }
+    )
+
+    assert response.status_code == 200
+
+    cookie_token = response.cookies.get(settings.REFRESH_TOKEN_COOKIE_ALIAS)
+    assert cookie_token is not None
+
+    token_hash = security.hash_refresh_token(cookie_token)
+
+    async with test_session_factory() as session:
+        saved_token = await session.scalar(
+            select(RefreshToken)
+            .where(RefreshToken.user_id == user.id)
+        )
+
+        assert saved_token is not None
+        assert saved_token.token_hash is not None
+        assert saved_token.token_hash == token_hash
+
+
+async def test_refresh_token_belongs_to_correct_user(
+        client,
+        db_saved_user_hashed_pw,
+        test_session_factory
+) -> None:
+    user, pw = db_saved_user_hashed_pw
+
+    response = await client.post(
+        url=AUTH_V1_PREFIX + "/login",
+        json={
+            "email": user.email,
+            "password": pw
+        }
+    )
+
+    assert response.status_code == 200
+
+    cookie_token = response.cookies.get(settings.REFRESH_TOKEN_COOKIE_ALIAS)
+    assert cookie_token is not None
+
+    token_hash = security.hash_refresh_token(cookie_token)
+
+    async with test_session_factory() as session:
+        saved_token = await session.scalar(
+            select(RefreshToken)
+            .where(RefreshToken.token_hash == token_hash)
+        )
+
+        assert saved_token is not None
+        assert saved_token.user_id == user.id
+
+
+async def test_expiration_is_calculated_correctly(
+        client,
+        db_saved_user_hashed_pw,
+        test_session_factory
+) -> None:
+    user, pw = db_saved_user_hashed_pw
+
+    response = await client.post(
+        url=AUTH_V1_PREFIX + "/login",
+        json={
+            "email": user.email,
+            "password": pw
+        }
+    )
+
+    assert response.status_code == 200
+
+    cookie_token = response.cookies.get(settings.REFRESH_TOKEN_COOKIE_ALIAS)
+    assert cookie_token is not None
+
+    token_hash = security.hash_refresh_token(cookie_token)
+
+    async with test_session_factory() as session:
+        saved_token = await session.scalar(
+            select(RefreshToken)
+            .where(RefreshToken.token_hash == token_hash)
+        )
+
+        assert saved_token is not None
+
+        assert saved_token.expires_at == (
+                saved_token.created_at + timedelta(
+            days=settings.REFRESH_TOKEN_EXPIRY_DAYS
+        )
+        )
+
+
+async def test_multiple_successful_logins_create_distinct_refresh_tokens(
+        client,
+        db_saved_user_hashed_pw,
+        test_session_factory
+) -> None:
+    user, pw = db_saved_user_hashed_pw
+
+    response1 = await client.post(
+        url=AUTH_V1_PREFIX + "/login",
+        json={
+            "email": user.email,
+            "password": pw
+        }
+    )
+
+    assert response1.status_code == 200
+
+    cookie_token1 = response1.cookies.get(settings.REFRESH_TOKEN_COOKIE_ALIAS)
+    assert cookie_token1 is not None
+
+    response2 = await client.post(
+        url=AUTH_V1_PREFIX + "/login",
+        json={
+            "email": user.email,
+            "password": pw
+        }
+    )
+
+    assert response2.status_code == 200
+
+    cookie_token2 = response2.cookies.get(settings.REFRESH_TOKEN_COOKIE_ALIAS)
+    assert cookie_token2 is not None
+
+    response3 = await client.post(
+        url=AUTH_V1_PREFIX + "/login",
+        json={
+            "email": user.email,
+            "password": pw
+        }
+    )
+
+    assert response3.status_code == 200
+
+    cookie_token3 = response3.cookies.get(settings.REFRESH_TOKEN_COOKIE_ALIAS)
+    assert cookie_token3 is not None
+
+    assert len({cookie_token1, cookie_token2, cookie_token3}) == 3
+
+    async with test_session_factory() as session:
+        result = await session.scalars(
+            select(RefreshToken)
+            .where(RefreshToken.user_id == user.id)
+        )
+
+        tokens = result.all()
+
+        token_hashes = {t.token_hash for t in tokens}
+
+        assert token_hashes == {
+            security.hash_refresh_token(cookie_token1),
+            security.hash_refresh_token(cookie_token2),
+            security.hash_refresh_token(cookie_token3),
+        }
+
+
+async def test_failed_login_creates_no_refresh_token_records_and_no_cookies(
+        client,
+        db_saved_user_hashed_pw,
+        test_session_factory
+) -> None:
+    user, pw = db_saved_user_hashed_pw
+
+    response = await client.post(
+        url=AUTH_V1_PREFIX + "/login",
+        json={
+            "email": user.email,
+            "password": "invalid-password"
+        }
+    )
+
+    assert response.status_code == 401
+
+    cookie_token = response.cookies.get(settings.REFRESH_TOKEN_COOKIE_ALIAS)
+    assert cookie_token is None
+
+    async with test_session_factory() as session:
+        result = await session.execute(
+            select(RefreshToken)
+            .where(RefreshToken.user_id == user.id)
+            )
+
+        token = result.scalar_one_or_none()
+
+        assert token is None
+
+
+async def test_refresh_token_is_not_exposed_in_JSON_response(
+        client,
+        db_saved_user_hashed_pw
+) -> None:
+    user, pw = db_saved_user_hashed_pw
+
+    response = await client.post(
+        url=AUTH_V1_PREFIX + "/login",
+        json={
+            "email": user.email,
+            "password": pw
+        }
+    )
+
+    assert response.status_code == 200
+
+    cookie_token = response.cookies.get(settings.REFRESH_TOKEN_COOKIE_ALIAS)
+    assert cookie_token is not None
+
+    data = response.json()
+
+    assert "refresh_token" not in data
+    assert cookie_token not in response.text
+
+    assert set(data.keys()) == {"access_token", "token_type"}
