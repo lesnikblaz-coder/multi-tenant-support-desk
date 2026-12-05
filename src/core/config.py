@@ -28,6 +28,7 @@ class Settings(BaseSettings):
     SECRET_SIGNING_KEY: str
     ACCESS_TOKEN_EXPIRY_MIN: int = 15
     REFRESH_TOKEN_EXPIRY_DAYS: int = 30
+    REFRESH_TOKEN_COOKIE_ALIAS: str = "refresh_token_cookie"
 
     # Alembic uses sync connections
     @property
