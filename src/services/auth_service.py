@@ -1,13 +1,16 @@
 import asyncio
 
+from uuid import UUID
 from sqlalchemy.ext.asyncio import async_sessionmaker
 from sqlalchemy.exc import IntegrityError
+from datetime import datetime, timezone, timedelta
 
 from src.repositories.user_repository import UserRepository
+from src.repositories.refresh_token_repository import RefreshTokenRepository
 from src.schemas.auth import (
     UserCredentials,
     UserResponse,
-    TokenResponse
+    TokenPair
 )
 from src.core.security import (
     verify_password,
@@ -22,6 +25,9 @@ from src.exceptions.custom import (
     InvalidAccessTokenError
 )
 from src.db.models.user import User
+from src.db.models.refresh_token import RefreshToken
+from src.core import security
+from src.core.config import settings
 
 
 class AuthService:
@@ -64,7 +70,7 @@ class AuthService:
             is_active=user.is_active
         )
 
-    async def login(self, data: UserCredentials) -> TokenResponse:
+    async def login(self, data: UserCredentials) -> TokenPair:
         # Use a short-lived session to retrieve the user.
         async with self.session_factory() as session:
             repo = UserRepository(session)
@@ -94,9 +100,12 @@ class AuthService:
             raise InvalidCredentialsError()
 
         access_token = create_access_token(user.id)
+        refresh_token, refresh_expires_at = await self._issue_refresh_token(user.id)
 
-        return TokenResponse(
-            access_token=access_token
+        return TokenPair(
+            access_token=access_token,
+            refresh_token=refresh_token,
+            refresh_expires_at=refresh_expires_at
         )
 
     async def get_user_from_token(self, token: str) -> User:
@@ -114,3 +123,26 @@ class AuthService:
             raise InvalidAccessTokenError()
 
         return user
+
+    async def _issue_refresh_token(self, user_id: UUID) -> tuple[str, datetime]:
+        # Generate a random refresh token
+        token = security.generate_refresh_token()
+
+        # Hash the refresh token
+        token_hash = security.hash_refresh_token(token)
+
+        current = datetime.now(timezone.utc)
+        expires_at = current + timedelta(days=settings.REFRESH_TOKEN_EXPIRY_DAYS)
+
+        refresh_token = RefreshToken(
+            user_id=user_id,
+            token_hash=token_hash,
+            created_at=current,
+            expires_at=expires_at
+        )
+
+        async with self.session_factory.begin() as session:
+            refresh_token_repo = RefreshTokenRepository(session)
+            refresh_token_repo.add(refresh_token)
+
+        return token, expires_at
