@@ -71,21 +71,22 @@ class AuthService:
         )
 
     async def login(self, data: UserCredentials) -> TokenPair:
-        # Use a short-lived session to retrieve the user.
+        # Retrieve the user without holding a database connection
+        # during expensive password verification
         async with self.session_factory() as session:
             repo = UserRepository(session)
 
             user = await repo.get_by_email(data.email)
 
         # Use a dummy hash for nonexistent users to mitigate
-        # timing-based user enumeration attacks.
+        # timing-based user enumeration attacks
         password_hash = (
             user.password_hash if user
             else DUMMY_PASSWORD_HASH
         )
 
-        # Verify the password in a separate thread to avoid
-        # blocking the event loop.
+        # Offload expensive password verification to avoid
+        # blocking the event loop
         is_valid = await asyncio.to_thread(
             verify_password,
             data.password.get_secret_value(),
@@ -99,9 +100,27 @@ class AuthService:
         ):
             raise InvalidCredentialsError()
 
-        access_token = create_access_token(user.id)
-        refresh_token, refresh_expires_at = await self._issue_refresh_token(user.id)
+        async with self.session_factory.begin() as session:
+            user_repo = UserRepository(session)
+            refresh_token_repo = RefreshTokenRepository(session)
 
+            # Lock the user row to prevent concurrent account changes
+            # during revalidation and token persistence.
+            user = await user_repo.get_by_id_for_update(user.id)
+
+            if (
+                    user is None
+                    or not user.is_active
+                    or user.password_hash != password_hash
+            ):
+                raise InvalidCredentialsError()
+
+            access_token = create_access_token(user.id)
+            refresh_token, refresh_token_obj, refresh_expires_at = self._build_refresh_token(user.id)
+
+            refresh_token_repo.add(refresh_token_obj)
+
+        # Return credentials only after successful transaction commit.
         return TokenPair(
             access_token=access_token,
             refresh_token=refresh_token,
@@ -124,25 +143,20 @@ class AuthService:
 
         return user
 
-    async def _issue_refresh_token(self, user_id: UUID) -> tuple[str, datetime]:
-        # Generate a random refresh token
-        token = security.generate_refresh_token()
-
-        # Hash the refresh token
-        token_hash = security.hash_refresh_token(token)
+    @staticmethod
+    def _build_refresh_token(user_id: UUID) -> tuple[str, RefreshToken, datetime]:
+        """Build a refresh token and its persistence model without saving it."""
+        refresh_token = security.generate_refresh_token()
+        token_hash = security.hash_refresh_token(refresh_token)
 
         current = datetime.now(timezone.utc)
         expires_at = current + timedelta(days=settings.REFRESH_TOKEN_EXPIRY_DAYS)
 
-        refresh_token = RefreshToken(
+        refresh_token_obj = RefreshToken(
             user_id=user_id,
             token_hash=token_hash,
             created_at=current,
             expires_at=expires_at
         )
 
-        async with self.session_factory.begin() as session:
-            refresh_token_repo = RefreshTokenRepository(session)
-            refresh_token_repo.add(refresh_token)
-
-        return token, expires_at
+        return refresh_token, refresh_token_obj, expires_at
