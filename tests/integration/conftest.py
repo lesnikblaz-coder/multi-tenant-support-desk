@@ -89,7 +89,7 @@ async def client(test_session_factory):
     try:
         async with httpx.AsyncClient(
                 transport=httpx.ASGITransport(app=app),
-                base_url="http://test"
+                base_url="https://test"
         ) as client:
             yield client
 
