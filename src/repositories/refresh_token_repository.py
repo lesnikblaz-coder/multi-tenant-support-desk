@@ -1,3 +1,4 @@
+from uuid import UUID
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -16,6 +17,14 @@ class RefreshTokenRepository:
             select(RefreshToken)
             .where(RefreshToken.token_hash == token_hash)
             .with_for_update()
+        )
+
+        return result.scalar_one_or_none()
+
+    async def get_user_id_by_hash(self, token_hash: str) -> UUID | None:
+        result = await self.session.execute(
+            select(RefreshToken.user_id)
+            .where(RefreshToken.token_hash == token_hash)
         )
 
         return result.scalar_one_or_none()
