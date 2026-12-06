@@ -26,6 +26,11 @@ test_async_engine = create_async_engine(
 )
 
 
+@pytest.fixture
+def test_engine():
+    return test_async_engine
+
+
 @pytest.fixture(scope="session", autouse=True)
 def setup_database():
     alembic_config = Config(str(PROJECT_ROOT / "alembic.ini"))
