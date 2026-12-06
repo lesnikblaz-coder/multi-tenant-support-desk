@@ -167,6 +167,7 @@ class AuthService:
                     db_token is None
                     or db_token.revoked_at is not None
                     or db_token.expires_at <= current
+                    or db_token.user_id != user_id
             ):
                 raise InvalidRefreshTokenError()
 
@@ -174,15 +175,11 @@ class AuthService:
             # within the same transaction
             db_token.revoked_at = current
 
-            preserved_expiry = {
-                "current": current,
-                "expires_at": db_token.expires_at
-            }
-
             access_token = create_access_token(db_token.user_id)
             refresh_token, refresh_token_obj, refresh_expires_at = self._build_refresh_token(
                 db_token.user_id,
-                preserved_expiry=preserved_expiry
+                current=current,
+                preserved_expiry=db_token.expires_at
             )
 
             refresh_repo.add(refresh_token_obj)
@@ -214,18 +211,23 @@ class AuthService:
     def _build_refresh_token(
             user_id: UUID,
             *,
-            preserved_expiry: dict[str, datetime] | None = None
+            current: datetime | None = None,
+            preserved_expiry: datetime | None = None
     ) -> tuple[str, RefreshToken, datetime]:
         """Build a refresh token and its persistence model without saving it."""
+
         refresh_token = security.generate_refresh_token()
         token_hash = security.hash_refresh_token(refresh_token)
 
-        if preserved_expiry:
-            current = preserved_expiry["current"]
-            expires_at = preserved_expiry["expires_at"]
-        else:
-            current = datetime.now(timezone.utc)
-            expires_at = current + timedelta(days=settings.REFRESH_TOKEN_EXPIRY_DAYS)
+        current = (
+            current if current
+            else datetime.now(timezone.utc)
+        )
+
+        expires_at = (
+                preserved_expiry if preserved_expiry
+                else current + timedelta(days=settings.REFRESH_TOKEN_EXPIRY_DAYS)
+        )
 
         refresh_token_obj = RefreshToken(
             user_id=user_id,
