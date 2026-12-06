@@ -1203,3 +1203,57 @@ async def test_consumed_refresh_token_cannot_be_reused(
 
     assert "set-cookie" not in response.headers
     assert "access_token" not in response.json()
+
+
+async def test_failed_rotation_preserves_original_token(
+        client,
+        db_saved_user_hashed_pw,
+        test_session_factory
+) -> None:
+    # BEGIN transaction -> revoke original token -> attempt insertion
+    # (integrity error - duplicate hash) -> rollback -> original token remains valid
+
+    user, pw = db_saved_user_hashed_pw
+
+    old_token = await _login_and_get_refresh_token(client, user, pw)
+    old_token_hash = security.hash_refresh_token(old_token)
+
+    # Create a client that allows us to inspect HTTP 500 responses
+    async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(
+                app=app,
+                raise_app_exceptions=False
+            ),
+            base_url="https://test"
+    ) as failure_client:
+        # Force a unique constraint violation during replacement insertion
+        with patch(
+                "src.core.security.generate_refresh_token",
+                return_value=old_token
+        ):
+            response = await failure_client.post(
+                url=AUTH_V1_PREFIX + "/refresh",
+                headers=_refresh_cookie_header(old_token)
+            )
+
+    assert response.status_code == 500
+
+    assert "set-cookie" not in response.headers
+    assert "access_token" not in response.text
+
+    async with test_session_factory() as session:
+        db_token = await session.scalar(
+            select(RefreshToken)
+            .where(RefreshToken.token_hash == old_token_hash)
+        )
+
+        assert db_token is not None
+        assert db_token.revoked_at is None
+
+    # Verify that the original token remains usable after rollback.
+    response = await client.post(
+        url=AUTH_V1_PREFIX + "/refresh",
+        headers=_refresh_cookie_header(old_token)
+    )
+
+    assert response.status_code == 200
