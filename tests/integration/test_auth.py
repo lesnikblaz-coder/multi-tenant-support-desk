@@ -1,19 +1,50 @@
 import pytest
+import asyncio
+import httpx
 
 from uuid import UUID, uuid4
 from sqlalchemy import update, select
 from sqlalchemy.exc import IntegrityError
 from unittest.mock import patch
 from datetime import datetime, timezone, timedelta
+from http.cookies import SimpleCookie
 
+from src.main import app
 from src.schemas.auth import UserResponse, TokenResponse
 from src.repositories.user_repository import UserRepository
-from src.core.security import verify_password, decode_access_token, DUMMY_PASSWORD_HASH
+from src.core.security import (
+    verify_password,
+    decode_access_token,
+    DUMMY_PASSWORD_HASH
+)
 from src.db.models.user import User
 from src.db.models.refresh_token import RefreshToken
 from src.core import security
 from src.core.config import settings
 from src.api.v1.auth import AUTH_V1_PREFIX
+
+
+async def _login_and_get_refresh_token(client, user, pw) -> str:
+    response = await client.post(
+        url=AUTH_V1_PREFIX + "/login",
+        json={
+            "email": user.email,
+            "password": pw
+        }
+    )
+
+    assert response.status_code == 200
+
+    token = response.cookies.get(settings.REFRESH_TOKEN_COOKIE_ALIAS)
+    assert token
+
+    return token
+
+
+def _refresh_cookie_header(token: str) -> dict[str, str]:
+    return {
+        "Cookie": f"{settings.REFRESH_TOKEN_COOKIE_ALIAS}={token}"
+    }
 
 
 async def test_successful_registration(
@@ -821,7 +852,7 @@ async def test_failed_login_creates_no_refresh_token_records_and_no_cookies(
         result = await session.execute(
             select(RefreshToken)
             .where(RefreshToken.user_id == user.id)
-            )
+        )
 
         token = result.scalar_one_or_none()
 
@@ -853,3 +884,322 @@ async def test_refresh_token_is_not_exposed_in_JSON_response(
     assert cookie_token not in response.text
 
     assert set(data.keys()) == {"access_token", "token_type"}
+
+
+async def test_valid_refresh_returns_access_token_and_refresh_cookie(
+        client,
+        db_saved_user_hashed_pw
+) -> None:
+    user, pw = db_saved_user_hashed_pw
+
+    cookie_token = await _login_and_get_refresh_token(client, user, pw)
+
+    response = await client.post(
+        url=AUTH_V1_PREFIX + "/refresh"
+    )
+
+    assert response.status_code == 200
+
+    data = response.json()
+
+    assert data["access_token"] is not None
+    assert data["token_type"] == "bearer"
+
+    assert security.decode_access_token(data["access_token"]) == user.id
+
+    new_cookie_token = response.cookies.get(settings.REFRESH_TOKEN_COOKIE_ALIAS)
+
+    assert new_cookie_token
+    assert new_cookie_token != cookie_token
+
+
+async def test_valid_refresh_revokes_old_token_and_replacement_is_persisted(
+        client,
+        db_saved_user_hashed_pw,
+        test_session_factory
+) -> None:
+    user, pw = db_saved_user_hashed_pw
+
+    cookie_token = await _login_and_get_refresh_token(client, user, pw)
+
+    old_token_hashed = security.hash_refresh_token(cookie_token)
+
+    async with test_session_factory() as session:
+        db_old_token = await session.scalar(
+            select(RefreshToken)
+            .where(RefreshToken.token_hash == old_token_hashed)
+        )
+
+        assert db_old_token
+        assert db_old_token.created_at is not None
+        assert db_old_token.token_hash == old_token_hashed
+        assert db_old_token.revoked_at is None
+
+    response = await client.post(
+        url=AUTH_V1_PREFIX + "/refresh"
+    )
+
+    assert response.status_code == 200
+
+    new_cookie_token = response.cookies.get(settings.REFRESH_TOKEN_COOKIE_ALIAS)
+
+    assert new_cookie_token
+
+    new_token_hashed = security.hash_refresh_token(new_cookie_token)
+
+    async with test_session_factory() as session:
+        db_new_token = await session.scalar(
+            select(RefreshToken)
+            .where(RefreshToken.token_hash == new_token_hashed)
+        )
+
+        assert db_new_token is not None
+        assert db_new_token.revoked_at is None
+        assert db_new_token.id != db_old_token.id
+
+        db_old_token_revoked = await session.scalar(
+            select(RefreshToken)
+            .where(RefreshToken.token_hash == old_token_hashed)
+        )
+
+        assert db_old_token_revoked is not None
+        assert db_old_token_revoked.revoked_at is not None
+
+
+async def test_replacement_belongs_to_same_user(
+        client,
+        db_saved_user_hashed_pw,
+        test_session_factory
+) -> None:
+    user, pw = db_saved_user_hashed_pw
+
+    await _login_and_get_refresh_token(client, user, pw)
+
+    response = await client.post(
+        url=AUTH_V1_PREFIX + "/refresh"
+    )
+
+    assert response.status_code == 200
+
+    new_cookie_token = response.cookies.get(settings.REFRESH_TOKEN_COOKIE_ALIAS)
+
+    assert new_cookie_token
+
+    new_token_hashed = security.hash_refresh_token(new_cookie_token)
+
+    async with test_session_factory() as session:
+        db_token = await session.scalar(
+            select(RefreshToken)
+            .where(RefreshToken.token_hash == new_token_hashed)
+        )
+
+        assert db_token
+        assert db_token.user_id == user.id
+
+
+async def test_original_expiration_deadline_is_preserved(
+        client,
+        db_saved_user_hashed_pw,
+        test_session_factory
+) -> None:
+    user, pw = db_saved_user_hashed_pw
+
+    cookie_token = await _login_and_get_refresh_token(client, user, pw)
+
+    old_token_hash = security.hash_refresh_token(cookie_token)
+
+    async with test_session_factory() as session:
+        old_token = await session.scalar(
+            select(RefreshToken)
+            .where(RefreshToken.token_hash == old_token_hash)
+        )
+
+        assert old_token
+        assert old_token.expires_at is not None
+        assert old_token.user_id == user.id
+
+    response = await client.post(
+        url=AUTH_V1_PREFIX + "/refresh"
+    )
+
+    assert response.status_code == 200
+
+    new_cookie_token = response.cookies.get(settings.REFRESH_TOKEN_COOKIE_ALIAS)
+
+    assert new_cookie_token
+
+    new_token_hash = security.hash_refresh_token(new_cookie_token)
+
+    async with test_session_factory() as session:
+        new_token = await session.scalar(
+            select(RefreshToken)
+            .where(RefreshToken.token_hash == new_token_hash)
+        )
+
+        assert new_token
+        assert new_token.user_id == user.id
+        assert new_token.expires_at == old_token.expires_at
+
+
+async def test_cookie_lifetime_reflects_remaining_session_lifetime(
+        client,
+        db_saved_user_hashed_pw,
+        test_session_factory
+) -> None:
+    user, pw = db_saved_user_hashed_pw
+
+    await _login_and_get_refresh_token(client, user, pw)
+
+    before = datetime.now(timezone.utc)
+
+    response = await client.post(
+        url=AUTH_V1_PREFIX + "/refresh"
+    )
+
+    after = datetime.now(timezone.utc)
+
+    assert response.status_code == 200
+
+    new_cookie_token = response.cookies.get(settings.REFRESH_TOKEN_COOKIE_ALIAS)
+
+    assert new_cookie_token
+
+    cookie = SimpleCookie()
+    cookie.load(response.headers["set-cookie"])
+
+    max_age = int(
+        cookie[settings.REFRESH_TOKEN_COOKIE_ALIAS]["max-age"]
+    )
+
+    assert max_age
+    assert max_age is not None
+
+    async with test_session_factory() as session:
+        db_token = await session.scalar(
+            select(RefreshToken)
+            .where(RefreshToken.token_hash == security.hash_refresh_token(new_cookie_token))
+        )
+
+        assert db_token
+        assert db_token.expires_at is not None
+
+        minimum = max(0, int(
+            (db_token.expires_at - after).total_seconds()
+        ))
+
+        maximum = max(0, int(
+            (db_token.expires_at - before).total_seconds()
+        ))
+
+        assert minimum <= int(max_age) <= maximum
+
+
+async def test_missing_refresh_token_returns_401(client) -> None:
+    response = await client.post(
+        url=AUTH_V1_PREFIX + "/refresh"
+    )
+
+    assert response.status_code == 401
+    assert response.json()["detail"] == "Invalid refresh token."
+
+    assert "set-cookie" not in response.headers
+    assert "access_token" not in response.json()
+
+
+async def test_unknown_refresh_token_returns_401(client) -> None:
+    token = security.generate_refresh_token()
+
+    response = await client.post(
+        url=AUTH_V1_PREFIX + "/refresh",
+        headers=_refresh_cookie_header(token)
+    )
+
+    assert response.status_code == 401
+    assert response.json()["detail"] == "Invalid refresh token."
+
+    assert "set-cookie" not in response.headers
+    assert "access_token" not in response.json()
+
+
+@pytest.mark.parametrize(
+    "invalid_state",
+    ["expired", "revoked", "inactive_user"]
+)
+async def test_invalid_refresh_token_returns_401(
+        client,
+        db_saved_user_hashed_pw,
+        test_session_factory,
+        invalid_state
+) -> None:
+    user, pw = db_saved_user_hashed_pw
+
+    token = await _login_and_get_refresh_token(client, user, pw)
+    token_hash = security.hash_refresh_token(token)
+
+    # Simulate the invalid state independently of the refresh service.
+    async with test_session_factory.begin() as session:
+        db_token = await session.scalar(
+            select(RefreshToken)
+            .where(RefreshToken.token_hash == token_hash)
+        )
+
+        assert db_token is not None
+
+        current = datetime.now(timezone.utc)
+
+        if invalid_state == "expired":
+            db_token.created_at = current - timedelta(days=2)
+            db_token.expires_at = current - timedelta(days=1)
+
+        elif invalid_state == "revoked":
+            db_token.revoked_at = current
+
+        elif invalid_state == "inactive_user":
+            db_user = await session.get(User, user.id)
+
+            assert db_user is not None
+            db_user.is_active = False
+
+    response = await client.post(
+        url=AUTH_V1_PREFIX + "/refresh",
+        headers=_refresh_cookie_header(token)
+    )
+
+    assert response.status_code == 401
+    assert response.json()["detail"] == "Invalid refresh token."
+
+    assert "set-cookie" not in response.headers
+    assert "access_token" not in response.json()
+
+
+async def test_consumed_refresh_token_cannot_be_reused(
+        client,
+        db_saved_user_hashed_pw
+) -> None:
+    user, pw = db_saved_user_hashed_pw
+
+    old_token = await _login_and_get_refresh_token(client, user, pw)
+
+    # Successfully consume the original token.
+    response = await client.post(
+        url=AUTH_V1_PREFIX + "/refresh"
+    )
+
+    assert response.status_code == 200
+
+    new_token = response.cookies.get(settings.REFRESH_TOKEN_COOKIE_ALIAS)
+
+    assert new_token
+    assert new_token != old_token
+
+    # Replay the previously consumed token.
+    response = await client.post(
+        url=AUTH_V1_PREFIX + "/refresh",
+        headers=_refresh_cookie_header(old_token)
+    )
+
+    assert response.status_code == 401
+    assert response.json()["detail"] == "Invalid refresh token."
+
+    assert "set-cookie" not in response.headers
+    assert "access_token" not in response.json()
