@@ -8,6 +8,7 @@ from src.db.models.user import User
 from src.db.models.refresh_token import RefreshToken
 from src.api.v1.auth import AUTH_V1_PREFIX
 from src.core.config import settings
+from src.core import security
 
 
 @pytest_asyncio.fixture
@@ -43,7 +44,8 @@ async def test_session_factory(test_engine):
 
 async def test_concurrent_refresh_requests(
         client,
-        db_saved_user_hashed_pw
+        db_saved_user_hashed_pw,
+        test_session_factory
 ) -> None:
     user, pw = db_saved_user_hashed_pw
 
@@ -86,3 +88,32 @@ async def test_concurrent_refresh_requests(
     statuses.sort()
 
     assert statuses == [200, 401]
+
+    successful = response1 if response1.status_code == 200 else response2
+
+    new_token = successful.cookies.get(
+        settings.REFRESH_TOKEN_COOKIE_ALIAS
+    )
+
+    assert new_token
+    assert new_token != old_token
+
+
+    async with test_session_factory() as session:
+        result = await session.scalars(
+            select(RefreshToken)
+            .where(RefreshToken.user_id == user.id)
+        )
+
+        tokens = result.all()
+
+        assert len(tokens) == 2
+
+        active_tokens = [t for t in tokens if t.revoked_at is None]
+        revoked_tokens = [t for t in tokens if t.revoked_at is not None]
+
+        assert len(active_tokens) == 1
+        assert len(revoked_tokens) == 1
+
+        assert active_tokens[0].token_hash == security.hash_refresh_token(new_token)
+        assert revoked_tokens[0].token_hash == security.hash_refresh_token(old_token)
