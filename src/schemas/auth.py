@@ -1,5 +1,6 @@
 from pydantic import BaseModel, Field, EmailStr, SecretStr, field_validator
 from uuid import UUID
+from datetime import datetime
 
 
 class UserCredentials(BaseModel):
@@ -35,3 +36,9 @@ class AuthenticatedUser(BaseModel):
 class TokenResponse(BaseModel):
     access_token: str
     token_type: str = "bearer"
+
+
+class TokenPair(BaseModel):
+    access_token: str
+    refresh_token: str
+    refresh_expires_at: datetime

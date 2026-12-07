@@ -21,8 +21,14 @@ PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
 test_async_engine = create_async_engine(
     url=settings.test_async_db_url,
-    poolclass=NullPool
+    poolclass=NullPool,
+    echo=True
 )
+
+
+@pytest.fixture
+def test_engine():
+    return test_async_engine
 
 
 @pytest.fixture(scope="session", autouse=True)
@@ -89,7 +95,7 @@ async def client(test_session_factory):
     try:
         async with httpx.AsyncClient(
                 transport=httpx.ASGITransport(app=app),
-                base_url="http://test"
+                base_url="https://test"
         ) as client:
             yield client
 

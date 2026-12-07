@@ -23,3 +23,10 @@ class InvalidCredentialsError(AppException):
 
     status_code = 401
     detail = "Invalid credentials."
+
+
+class InvalidRefreshTokenError(AppException):
+    """Raised when a refresh token cannot be used to authenticate a user."""
+
+    status_code = 401
+    detail = "Invalid refresh token."

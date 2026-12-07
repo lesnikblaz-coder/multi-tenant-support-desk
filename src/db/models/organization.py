@@ -2,6 +2,10 @@ from uuid import UUID
 from sqlalchemy import String, text
 from sqlalchemy import UUID as SQL_UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from src.db.models import OrganizationMembership
 
 from src.db.base import Base
 

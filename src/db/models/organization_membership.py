@@ -2,6 +2,10 @@ from uuid import UUID
 from sqlalchemy import Enum, DateTime, ForeignKey
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from datetime import datetime
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from src.db.models import User, Organization
 
 from src.db.base import Base
 from src.enums import UserRole
