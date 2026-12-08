@@ -191,6 +191,17 @@ class AuthService:
             refresh_expires_at=refresh_expires_at
         )
 
+    async def logout(self, token: str | None) -> None:
+        if token is None:
+            return
+
+        token_hash = security.hash_refresh_token(token)
+
+        async with self.session_factory.begin() as session:
+            repo = RefreshTokenRepository(session)
+
+            await repo.revoke_token(token_hash)
+
     async def get_user_from_token(self, token: str) -> User:
         user_id = decode_access_token(token)
 
