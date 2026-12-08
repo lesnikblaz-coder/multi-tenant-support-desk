@@ -37,6 +37,15 @@ def _set_refresh_token_cookie(
         max_age=max_age
     )
 
+def _delete_refresh_token_cookie(response: Response) -> None:
+    response.delete_cookie(
+        key=settings.REFRESH_TOKEN_COOKIE_ALIAS,
+        httponly=True,
+        secure=True,
+        path=AUTH_V1_PREFIX,
+        samesite="strict"
+    )
+
 def _calculate_cookie_max_age(expires_at: datetime) -> int:
     """Return the remaining cookie lifetime in seconds, clamped to zero."""
     current = datetime.now(timezone.utc)
@@ -104,3 +113,19 @@ async def refresh(
     return TokenResponse(
         access_token=tokens.access_token
     )
+
+
+@v1auth.post("/logout", status_code=status.HTTP_204_NO_CONTENT)
+async def logout(
+        service: AuthServiceDep,
+        response: Response,
+        refresh_token: Annotated[
+            str | None,
+            Cookie(alias=settings.REFRESH_TOKEN_COOKIE_ALIAS)
+        ] = None
+) -> None:
+    """Revoke the refresh token and clear the refresh token cookie."""
+
+    await service.logout(refresh_token)
+
+    _delete_refresh_token_cookie(response)
