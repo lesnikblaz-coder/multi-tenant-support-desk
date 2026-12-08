@@ -1,5 +1,4 @@
 import pytest
-import asyncio
 import httpx
 
 from uuid import UUID, uuid4
@@ -1257,3 +1256,258 @@ async def test_failed_rotation_preserves_original_token(
     )
 
     assert response.status_code == 200
+
+
+async def test_valid_logout_revokes_refresh_token(
+        client,
+        db_saved_user_hashed_pw,
+        test_session_factory
+) -> None:
+    user, pw = db_saved_user_hashed_pw
+
+    token = await _login_and_get_refresh_token(client, user, pw)
+
+    before = datetime.now(timezone.utc)
+
+    response = await client.post(
+        url=AUTH_V1_PREFIX + "/logout"
+    )
+
+    after = datetime.now(timezone.utc)
+
+    assert response.status_code == 204
+
+    token_hash = security.hash_refresh_token(token)
+
+    async with test_session_factory() as session:
+        db_token = await session.scalar(
+            select(RefreshToken)
+            .where(RefreshToken.token_hash == token_hash)
+        )
+
+        assert db_token
+        assert db_token.user_id == user.id
+        assert db_token.revoked_at is not None
+
+        assert before <= db_token.revoked_at <= after
+
+
+async def test_response_instructs_browser_to_delete_correct_cookie(
+        client,
+        db_saved_user_hashed_pw
+) -> None:
+    user, pw = db_saved_user_hashed_pw
+
+    await _login_and_get_refresh_token(client, user, pw)
+
+    response = await client.post(
+        url=AUTH_V1_PREFIX + "/logout"
+    )
+
+    assert response.status_code == 204
+
+    cookies = SimpleCookie()
+
+    cookies.load(response.headers["set-cookie"])
+    cookie = cookies[settings.REFRESH_TOKEN_COOKIE_ALIAS]
+
+    assert int(cookie["max-age"]) == 0
+    assert cookie["path"] == AUTH_V1_PREFIX
+
+
+async def test_logged_out_refresh_token_cannot_be_used(
+        client,
+        db_saved_user_hashed_pw,
+        test_session_factory
+) -> None:
+    user, pw = db_saved_user_hashed_pw
+
+    old_token = await _login_and_get_refresh_token(client, user, pw)
+
+    response = await client.post(
+        url=AUTH_V1_PREFIX + "/logout"
+    )
+
+    assert response.status_code == 204
+
+    token_hash = security.hash_refresh_token(old_token)
+
+    async with test_session_factory() as session:
+        db_token = await session.scalar(
+            select(RefreshToken)
+            .where(RefreshToken.token_hash == token_hash)
+        )
+
+        assert db_token
+        assert db_token.revoked_at is not None
+
+    # Try to reuse the same refresh token with another request
+    refresh_response = await client.post(
+        url=AUTH_V1_PREFIX + "/refresh",
+        headers=_refresh_cookie_header(old_token)
+    )
+
+    assert refresh_response.status_code == 401
+
+
+async def test_repeated_logout_succeeds(
+        client,
+        db_saved_user_hashed_pw
+) -> None:
+    user, pw = db_saved_user_hashed_pw
+
+    token = await _login_and_get_refresh_token(client, user, pw)
+
+    response = await client.post(
+        url=AUTH_V1_PREFIX + "/logout",
+        headers=_refresh_cookie_header(token)
+    )
+
+    assert response.status_code == 204
+
+    response = await client.post(
+        url=AUTH_V1_PREFIX + "/logout",
+        headers=_refresh_cookie_header(token)
+    )
+
+    assert response.status_code == 204
+
+
+async def test_logout_without_cookie_succeeds(
+        client
+) -> None:
+    response = await client.post(
+        url=AUTH_V1_PREFIX + "/logout"
+    )
+
+    assert response.status_code == 204
+
+
+async def test_logout_with_unknown_or_expired_token_succeeds(
+        client,
+        db_saved_user_hashed_pw,
+        test_session_factory
+) -> None:
+    # Unknown token
+    response = await client.post(
+        url=AUTH_V1_PREFIX + "/logout",
+        headers=_refresh_cookie_header(security.generate_refresh_token())
+    )
+
+    assert response.status_code == 204
+
+    # Expired token
+    user, pw = db_saved_user_hashed_pw
+
+    token = await _login_and_get_refresh_token(client, user, pw)
+    token_hash = security.hash_refresh_token(token)
+
+    async with test_session_factory.begin() as session:
+        db_token = await session.scalar(
+            select(RefreshToken)
+            .where(RefreshToken.token_hash == token_hash)
+        )
+
+        assert db_token is not None
+
+        current = datetime.now(timezone.utc)
+
+        db_token.created_at = current - timedelta(days=2)
+        db_token.expires_at = current - timedelta(days=1)
+
+    response = await client.post(
+        url=AUTH_V1_PREFIX + "/logout",
+        headers=_refresh_cookie_header(token)
+    )
+
+    assert response.status_code == 204
+
+
+async def test_after_logout_other_auth_sessions_remain_unaffected(
+        client,
+        db_saved_user_hashed_pw,
+        test_session_factory
+) -> None:
+    user, pw = db_saved_user_hashed_pw
+
+    token1 = await _login_and_get_refresh_token(client, user, pw)
+    token2 = await _login_and_get_refresh_token(client, user, pw)
+
+    # Logout with token1
+    response = await client.post(
+        url=AUTH_V1_PREFIX + "/logout",
+        headers=_refresh_cookie_header(token1)
+    )
+
+    assert response.status_code == 204
+
+    token1_hash = security.hash_refresh_token(token1)
+    token2_hash = security.hash_refresh_token(token2)
+
+    async with test_session_factory() as session:
+        db_token1 = await session.scalar(
+            select(RefreshToken)
+            .where(RefreshToken.token_hash == token1_hash)
+        )
+
+        db_token2 = await session.scalar(
+            select(RefreshToken)
+            .where(RefreshToken.token_hash == token2_hash)
+        )
+
+        assert db_token1
+        assert db_token2
+
+        assert db_token1.user_id == db_token2.user_id
+        assert db_token1.token_hash != db_token2.token_hash
+
+        assert db_token1.revoked_at is not None
+        assert db_token2.revoked_at is None
+
+    # Token 1 not valid for use, returns 401
+    response = await client.post(
+        url=AUTH_V1_PREFIX + "/refresh",
+        headers=_refresh_cookie_header(token1)
+    )
+
+    assert response.status_code == 401
+
+    # Token 2 still valid for use, returns 200
+    response = await client.post(
+        url=AUTH_V1_PREFIX + "/refresh",
+        headers=_refresh_cookie_header(token2)
+    )
+
+    assert response.status_code == 200
+
+
+async def test_db_failure_does_not_falsely_report_successful_logout(
+        client,
+        db_saved_user_hashed_pw
+) -> None:
+    user, pw = db_saved_user_hashed_pw
+
+    token = await _login_and_get_refresh_token(client, user, pw)
+
+    # Create a client that allows us to inspect HTTP 500 responses
+    async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(
+                app=app,
+                raise_app_exceptions=False
+            ),
+            base_url="https://test"
+    ) as failure_client:
+        with patch(
+            "src.repositories.refresh_token_repository.RefreshTokenRepository.revoke_token",
+            side_effect=IntegrityError("Forced DB error", None, None)
+        ) as mock_revoke:
+            response = await failure_client.post(
+                url=AUTH_V1_PREFIX + "/logout",
+                headers=_refresh_cookie_header(token)
+            )
+
+            mock_revoke.assert_awaited_once_with(security.hash_refresh_token(token))
+
+    assert response.status_code == 500
+    assert "set-cookie" not in response.headers
+    assert "access_token" not in response.text
