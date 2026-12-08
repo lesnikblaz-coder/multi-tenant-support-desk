@@ -1,5 +1,6 @@
 from uuid import UUID
-from sqlalchemy import select
+from datetime import datetime, timezone
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.db.models.refresh_token import RefreshToken
@@ -28,3 +29,15 @@ class RefreshTokenRepository:
         )
 
         return result.scalar_one_or_none()
+
+    async def revoke_token(self, token_hash: str) -> None:
+        await self.session.execute(
+            update(RefreshToken)
+            .where(
+                RefreshToken.token_hash == token_hash,
+                RefreshToken.revoked_at.is_(None)
+            )
+            .values(
+                revoked_at=datetime.now(timezone.utc)
+            )
+        )
