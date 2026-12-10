@@ -12,7 +12,7 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from src.db.models import User
+    from src.db.models import TokenFamily
 
 from src.db.base import Base
 
@@ -37,9 +37,9 @@ class RefreshToken(Base):
         server_default=text("gen_random_uuid()")
     )
 
-    user_id: Mapped[UUID] = mapped_column(
+    token_family_id: Mapped[UUID] = mapped_column(
         SQL_UUID(as_uuid=True),
-        ForeignKey("users.id"),
+        ForeignKey("token_families.id", ondelete="CASCADE"),
         nullable=False,
         index=True
     )
@@ -65,6 +65,6 @@ class RefreshToken(Base):
         nullable=True
     )
 
-    user: Mapped["User"] = relationship(
+    token_family: Mapped["TokenFamily"] = relationship(
         back_populates="refresh_tokens"
     )
