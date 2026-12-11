@@ -30,3 +30,10 @@ class InvalidRefreshTokenError(AppException):
 
     status_code = 401
     detail = "Invalid refresh token."
+
+
+class RefreshTokenReuseError(AppException):
+    """Raised when a previously used refresh token is reused."""
+
+    status_code = 401
+    detail = "Invalid refresh token."
