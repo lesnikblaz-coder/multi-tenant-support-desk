@@ -22,9 +22,9 @@ class RefreshTokenRepository:
 
         return result.scalar_one_or_none()
 
-    async def get_user_id_by_hash(self, token_hash: str) -> UUID | None:
+    async def get_family_id_by_hash(self, token_hash: str) -> UUID | None:
         result = await self.session.execute(
-            select(RefreshToken.user_id)
+            select(RefreshToken.token_family_id)
             .where(RefreshToken.token_hash == token_hash)
         )
 
