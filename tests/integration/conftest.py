@@ -2,6 +2,7 @@ import pytest
 import pytest_asyncio
 import httpx
 
+from datetime import datetime, timezone
 from sqlalchemy import NullPool
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from alembic import command
@@ -11,10 +12,12 @@ from pathlib import Path
 from src.core.config import settings
 from src.db.models.user import User
 from src.db.models.organization import Organization
+from src.db.models.token_family import TokenFamily
 from src.main import app
 from src.api.dependencies import _get_auth_service
 from src.services.auth_service import AuthService
 from src.repositories.user_repository import UserRepository
+from src.repositories.token_family_repository import TokenFamilyRepository
 from src.core.security import hash_password
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
@@ -22,7 +25,7 @@ PROJECT_ROOT = Path(__file__).resolve().parents[2]
 test_async_engine = create_async_engine(
     url=settings.test_async_db_url,
     poolclass=NullPool,
-    echo=True
+    echo=False
 )
 
 
@@ -128,3 +131,23 @@ async def db_saved_user_hashed_pw(
         repo.add_user(user)
 
     return user, pw
+
+
+@pytest_asyncio.fixture
+async def db_saved_token_family_default_user(
+        test_session_factory,
+        db_saved_user_hashed_pw
+) -> TokenFamily:
+    user, pw = db_saved_user_hashed_pw
+
+    token_family = TokenFamily(
+        user_id=user.id,
+        created_at=datetime.now(timezone.utc)
+    )
+
+    async with test_session_factory.begin() as session:
+        repo = TokenFamilyRepository(session)
+
+        repo.add_family(token_family)
+
+    return token_family
