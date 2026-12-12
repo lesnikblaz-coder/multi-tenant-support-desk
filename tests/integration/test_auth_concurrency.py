@@ -6,6 +6,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from src.db.models.user import User
 from src.db.models.refresh_token import RefreshToken
+from src.db.models.token_family import TokenFamily
 from src.api.v1.auth import AUTH_V1_PREFIX
 from src.core.config import settings
 from src.core import security
@@ -30,9 +31,10 @@ async def test_session_factory(test_engine):
                 .where(User.email == "test@example.com")
             )
 
+            # 'ON DELETE CASCADE' cleans up the refresh tokens
             await session.execute(
-                delete(RefreshToken)
-                .where(RefreshToken.user_id.in_(user_ids))
+                delete(TokenFamily)
+                .where(TokenFamily.user_id.in_(user_ids))
             )
 
             await session.execute(
@@ -69,16 +71,17 @@ async def test_concurrent_refresh_requests(
         "Cookie": f"{settings.REFRESH_TOKEN_COOKIE_ALIAS}={old_token}"
     }
 
-    response1, response2 = await asyncio.gather(
-        client.post(
-            url=AUTH_V1_PREFIX + "/refresh",
-            headers=headers
-        ),
-        client.post(
-            url=AUTH_V1_PREFIX + "/refresh",
-            headers=headers
+    async with asyncio.timeout(10.0):
+        response1, response2 = await asyncio.gather(
+            client.post(
+                url=AUTH_V1_PREFIX + "/refresh",
+                headers=headers
+            ),
+            client.post(
+                url=AUTH_V1_PREFIX + "/refresh",
+                headers=headers
+            )
         )
-    )
 
     statuses = [
         response1.status_code,
@@ -100,20 +103,43 @@ async def test_concurrent_refresh_requests(
 
 
     async with test_session_factory() as session:
+        token_families = await session.scalars(
+            select(TokenFamily)
+            .where(TokenFamily.user_id == user.id)
+        )
+
+        token_family = token_families.all()
+
+        assert len(token_family) == 1
+
+        token_family = token_family[0]
+
+        assert token_family
+        assert token_family.revoked_at is not None
+
         result = await session.scalars(
             select(RefreshToken)
-            .where(RefreshToken.user_id == user.id)
+            .where(RefreshToken.token_family_id == token_family.id)
         )
 
         tokens = result.all()
 
         assert len(tokens) == 2
 
-        active_tokens = [t for t in tokens if t.revoked_at is None]
+        unrevoked_tokens = [t for t in tokens if t.revoked_at is None]
         revoked_tokens = [t for t in tokens if t.revoked_at is not None]
 
-        assert len(active_tokens) == 1
+        assert len(unrevoked_tokens) == 1
         assert len(revoked_tokens) == 1
 
-        assert active_tokens[0].token_hash == security.hash_refresh_token(new_token)
+        assert unrevoked_tokens[0].token_hash == security.hash_refresh_token(new_token)
         assert revoked_tokens[0].token_hash == security.hash_refresh_token(old_token)
+
+    response = await client.post(
+        url=AUTH_V1_PREFIX + "/refresh",
+        headers={
+            "Cookie": f"{settings.REFRESH_TOKEN_COOKIE_ALIAS}={new_token}"
+        }
+    )
+
+    assert response.status_code == 401
