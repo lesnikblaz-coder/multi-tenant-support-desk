@@ -18,6 +18,7 @@ from src.core.security import (
 )
 from src.db.models.user import User
 from src.db.models.refresh_token import RefreshToken
+from src.db.models.token_family import TokenFamily
 from src.core import security
 from src.core.config import settings
 from src.api.v1.auth import AUTH_V1_PREFIX
@@ -465,21 +466,24 @@ async def test_nonexistent_user_uses_dummy_hash(
 
 async def test_user_can_have_multiple_refresh_tokens(
         db_saved_user_hashed_pw,
-        test_session_factory
+        test_session_factory,
+        db_saved_token_family_default_user
 ) -> None:
     """Ensure a user can maintain independent sessions across multiple devices."""
     user, _ = db_saved_user_hashed_pw
+    token_family = db_saved_token_family_default_user
+
     current = datetime.now(timezone.utc)
 
     token1 = RefreshToken(
-        user_id=user.id,
+        token_family_id=token_family.id,
         token_hash=security.hash_refresh_token("token1"),
         created_at=current,
         expires_at=current + timedelta(days=settings.REFRESH_TOKEN_EXPIRY_DAYS),
     )
 
     token2 = RefreshToken(
-        user_id=user.id,
+        token_family_id=token_family.id,
         token_hash=security.hash_refresh_token("token2"),
         created_at=current,
         expires_at=current + timedelta(days=settings.REFRESH_TOKEN_EXPIRY_DAYS),
@@ -491,7 +495,7 @@ async def test_user_can_have_multiple_refresh_tokens(
     async with test_session_factory() as session:
         result = await session.execute(
             select(RefreshToken)
-            .where(RefreshToken.user_id == user.id)
+            .where(RefreshToken.token_family_id == token_family.id)
         )
 
         tokens = result.scalars().all()
@@ -501,22 +505,25 @@ async def test_user_can_have_multiple_refresh_tokens(
 
 async def test_duplicate_token_hashes_are_rejected(
         db_saved_user_hashed_pw,
-        test_session_factory
+        test_session_factory,
+        db_saved_token_family_default_user
 ) -> None:
     user, _ = db_saved_user_hashed_pw
+    token_family = db_saved_token_family_default_user
+
     current = datetime.now(timezone.utc)
 
     token_hash = security.hash_refresh_token("token")
 
     token1 = RefreshToken(
-        user_id=user.id,
+        token_family_id=token_family.id,
         token_hash=token_hash,
         created_at=current,
         expires_at=current + timedelta(days=settings.REFRESH_TOKEN_EXPIRY_DAYS),
     )
 
     token2 = RefreshToken(
-        user_id=user.id,
+        token_family_id=token_family.id,
         token_hash=token_hash,
         created_at=current,
         expires_at=current + timedelta(days=settings.REFRESH_TOKEN_EXPIRY_DAYS),
@@ -532,13 +539,13 @@ async def test_duplicate_token_hashes_are_rejected(
     assert exc_info.value.orig.sqlstate == "23505"
 
 
-async def test_refresh_token_referencing_a_nonexistent_user_is_rejected(
-        test_session_factory
+async def test_refresh_token_referencing_a_nonexistent_family_is_rejected(
+        test_session_factory,
 ) -> None:
     current = datetime.now(timezone.utc)
 
     token = RefreshToken(
-        user_id=uuid4(),
+        token_family_id=uuid4(),
         token_hash=security.hash_refresh_token("token"),
         created_at=current,
         expires_at=current + timedelta(days=settings.REFRESH_TOKEN_EXPIRY_DAYS),
@@ -551,15 +558,35 @@ async def test_refresh_token_referencing_a_nonexistent_user_is_rejected(
     assert exc_info.value.orig.sqlstate == "23503"
 
 
+async def test_token_family_referencing_nonexistent_user_is_rejected(
+        test_session_factory,
+) -> None:
+    current = datetime.now(timezone.utc)
+
+    token_family = TokenFamily(
+        user_id=uuid4(),
+        created_at=current
+    )
+
+    with pytest.raises(IntegrityError) as exc_info:
+        async with test_session_factory.begin() as session:
+            session.add(token_family)
+
+    assert exc_info.value.orig.sqlstate == "23503"
+
+
 async def test_expiration_before_or_equal_to_creation_is_rejected(
         db_saved_user_hashed_pw,
-        test_session_factory
+        test_session_factory,
+        db_saved_token_family_default_user
 ) -> None:
     user, _ = db_saved_user_hashed_pw
+    token_family = db_saved_token_family_default_user
+
     current = datetime.now(timezone.utc)
 
     token1 = RefreshToken(
-        user_id=user.id,
+        token_family_id=token_family.id,
         token_hash=security.hash_refresh_token("token"),
         created_at=current,
         expires_at=current - timedelta(hours=2),
@@ -570,7 +597,7 @@ async def test_expiration_before_or_equal_to_creation_is_rejected(
             session.add(token1)
 
     token2 = RefreshToken(
-        user_id=user.id,
+        token_family_id=token_family.id,
         token_hash=security.hash_refresh_token("token"),
         created_at=current,
         expires_at=current,
@@ -585,13 +612,16 @@ async def test_expiration_before_or_equal_to_creation_is_rejected(
 
 async def test_revocation_before_creation_is_rejected(
         db_saved_user_hashed_pw,
-        test_session_factory
+        test_session_factory,
+        db_saved_token_family_default_user
 ) -> None:
     user, _ = db_saved_user_hashed_pw
+    token_family = db_saved_token_family_default_user
+
     current = datetime.now(timezone.utc)
 
     token = RefreshToken(
-        user_id=user.id,
+        token_family_id=token_family.id,
         token_hash=security.hash_refresh_token("token"),
         created_at=current,
         expires_at=current + timedelta(days=settings.REFRESH_TOKEN_EXPIRY_DAYS),
@@ -604,7 +634,7 @@ async def test_revocation_before_creation_is_rejected(
         async with test_session_factory.begin() as session:
             await session.execute(
                 update(RefreshToken)
-                .where(RefreshToken.user_id == user.id)
+                .where(RefreshToken.token_family_id == token_family.id)
                 .values(
                     revoked_at=current - timedelta(hours=2)
                 )
@@ -663,7 +693,7 @@ async def test_assert_cookie_has_appropriate_security_attributes(
 async def test_hash_of_received_refresh_token_matches_persisted_record(
         client,
         db_saved_user_hashed_pw,
-        test_session_factory
+        test_session_factory,
 ) -> None:
     user, pw = db_saved_user_hashed_pw
 
@@ -683,9 +713,14 @@ async def test_hash_of_received_refresh_token_matches_persisted_record(
     token_hash = security.hash_refresh_token(cookie_token)
 
     async with test_session_factory() as session:
+        saved_family = await session.scalar(
+            select(TokenFamily)
+            .where(TokenFamily.user_id == user.id)
+        )
+
         saved_token = await session.scalar(
             select(RefreshToken)
-            .where(RefreshToken.user_id == user.id)
+            .where(RefreshToken.token_family_id == saved_family.id)
         )
 
         assert saved_token is not None
@@ -716,13 +751,18 @@ async def test_refresh_token_belongs_to_correct_user(
     token_hash = security.hash_refresh_token(cookie_token)
 
     async with test_session_factory() as session:
+        token_family = await session.scalar(
+            select(TokenFamily)
+            .where(TokenFamily.user_id == user.id)
+        )
+
         saved_token = await session.scalar(
             select(RefreshToken)
             .where(RefreshToken.token_hash == token_hash)
         )
 
         assert saved_token is not None
-        assert saved_token.user_id == user.id
+        assert saved_token.token_family_id == token_family.id
 
 
 async def test_expiration_is_calculated_correctly(
@@ -762,7 +802,7 @@ async def test_expiration_is_calculated_correctly(
         )
 
 
-async def test_multiple_successful_logins_create_distinct_refresh_tokens(
+async def test_multiple_successful_logins_create_distinct_refresh_tokens_and_distinct_families(
         client,
         db_saved_user_hashed_pw,
         test_session_factory
@@ -812,8 +852,20 @@ async def test_multiple_successful_logins_create_distinct_refresh_tokens(
 
     async with test_session_factory() as session:
         result = await session.scalars(
+            select(TokenFamily)
+            .where(TokenFamily.user_id == user.id)
+        )
+
+        token_families = result.all()
+
+        token_families_ids = {tf.id for tf in token_families}
+
+        assert len(token_families_ids) == 3
+
+
+        result = await session.scalars(
             select(RefreshToken)
-            .where(RefreshToken.user_id == user.id)
+            .where(RefreshToken.token_family_id.in_(token_families_ids))
         )
 
         tokens = result.all()
@@ -827,7 +879,7 @@ async def test_multiple_successful_logins_create_distinct_refresh_tokens(
         }
 
 
-async def test_failed_login_creates_no_refresh_token_records_and_no_cookies(
+async def test_failed_login_creates_no_refresh_token_records_no_token_families_and_no_cookies(
         client,
         db_saved_user_hashed_pw,
         test_session_factory
@@ -848,13 +900,16 @@ async def test_failed_login_creates_no_refresh_token_records_and_no_cookies(
     assert cookie_token is None
 
     async with test_session_factory() as session:
-        result = await session.execute(
-            select(RefreshToken)
-            .where(RefreshToken.user_id == user.id)
+        token_family = await session.scalar(
+            select(TokenFamily)
+            .where(TokenFamily.user_id == user.id)
         )
 
-        token = result.scalar_one_or_none()
+        token = await session.scalar(
+            select(RefreshToken)
+        )
 
+        assert token_family is None
         assert token is None
 
 
@@ -964,6 +1019,9 @@ async def test_valid_refresh_revokes_old_token_and_replacement_is_persisted(
         assert db_old_token_revoked is not None
         assert db_old_token_revoked.revoked_at is not None
 
+        # Verify both tokens belong to the same token family
+        assert db_old_token.token_family_id == db_new_token.token_family_id
+
 
 async def test_replacement_belongs_to_same_user(
         client,
@@ -987,19 +1045,24 @@ async def test_replacement_belongs_to_same_user(
     new_token_hashed = security.hash_refresh_token(new_cookie_token)
 
     async with test_session_factory() as session:
+        token_family = await session.scalar(
+            select(TokenFamily)
+            .where(TokenFamily.user_id == user.id)
+        )
+
         db_token = await session.scalar(
             select(RefreshToken)
             .where(RefreshToken.token_hash == new_token_hashed)
         )
 
         assert db_token
-        assert db_token.user_id == user.id
+        assert db_token.token_family_id == token_family.id
 
 
 async def test_original_expiration_deadline_is_preserved(
         client,
         db_saved_user_hashed_pw,
-        test_session_factory
+        test_session_factory,
 ) -> None:
     user, pw = db_saved_user_hashed_pw
 
@@ -1008,6 +1071,11 @@ async def test_original_expiration_deadline_is_preserved(
     old_token_hash = security.hash_refresh_token(cookie_token)
 
     async with test_session_factory() as session:
+        token_family = await session.scalar(
+            select(TokenFamily)
+            .where(TokenFamily.user_id == user.id)
+        )
+
         old_token = await session.scalar(
             select(RefreshToken)
             .where(RefreshToken.token_hash == old_token_hash)
@@ -1015,7 +1083,7 @@ async def test_original_expiration_deadline_is_preserved(
 
         assert old_token
         assert old_token.expires_at is not None
-        assert old_token.user_id == user.id
+        assert old_token.token_family_id == token_family.id
 
     response = await client.post(
         url=AUTH_V1_PREFIX + "/refresh"
@@ -1030,13 +1098,18 @@ async def test_original_expiration_deadline_is_preserved(
     new_token_hash = security.hash_refresh_token(new_cookie_token)
 
     async with test_session_factory() as session:
+        token_family = await session.scalar(
+            select(TokenFamily)
+            .where(TokenFamily.user_id == user.id)
+        )
+
         new_token = await session.scalar(
             select(RefreshToken)
             .where(RefreshToken.token_hash == new_token_hash)
         )
 
         assert new_token
-        assert new_token.user_id == user.id
+        assert new_token.token_family_id == token_family.id
         assert new_token.expires_at == old_token.expires_at
 
 
@@ -1122,7 +1195,7 @@ async def test_unknown_refresh_token_returns_401(client) -> None:
 
 @pytest.mark.parametrize(
     "invalid_state",
-    ["expired", "revoked", "inactive_user"]
+    ["expired", "revoked", "inactive_user", "revoked_family"]
 )
 async def test_invalid_refresh_token_returns_401(
         client,
@@ -1159,6 +1232,15 @@ async def test_invalid_refresh_token_returns_401(
             assert db_user is not None
             db_user.is_active = False
 
+        elif invalid_state == "revoked_family":
+            token_family = await session.scalar(
+                select(TokenFamily)
+                .where(TokenFamily.user_id == user.id)
+            )
+
+            token_family.created_at = current - timedelta(days=2)
+            token_family.revoked_at = current - timedelta(days=1)
+
     response = await client.post(
         url=AUTH_V1_PREFIX + "/refresh",
         headers=_refresh_cookie_header(token)
@@ -1173,7 +1255,8 @@ async def test_invalid_refresh_token_returns_401(
 
 async def test_consumed_refresh_token_cannot_be_reused(
         client,
-        db_saved_user_hashed_pw
+        db_saved_user_hashed_pw,
+        test_session_factory
 ) -> None:
     user, pw = db_saved_user_hashed_pw
 
@@ -1202,6 +1285,16 @@ async def test_consumed_refresh_token_cannot_be_reused(
 
     assert "set-cookie" not in response.headers
     assert "access_token" not in response.json()
+
+    # Add revocation assertion because of the reuse detection
+    async with test_session_factory() as session:
+        token_family = await session.scalar(
+            select(TokenFamily)
+            .where(TokenFamily.user_id == user.id)
+        )
+
+        assert token_family
+        assert token_family.revoked_at is not None
 
 
 async def test_failed_rotation_preserves_original_token(
@@ -1257,8 +1350,18 @@ async def test_failed_rotation_preserves_original_token(
 
     assert response.status_code == 200
 
+    # Verify the family remains unrevoked
+    async with test_session_factory() as session:
+        token_family = await session.scalar(
+            select(TokenFamily)
+            .where(TokenFamily.user_id == user.id)
+        )
 
-async def test_valid_logout_revokes_refresh_token(
+        assert token_family
+        assert token_family.revoked_at is None
+
+
+async def test_valid_logout_revokes_refresh_token_and_family(
         client,
         db_saved_user_hashed_pw,
         test_session_factory
@@ -1280,13 +1383,21 @@ async def test_valid_logout_revokes_refresh_token(
     token_hash = security.hash_refresh_token(token)
 
     async with test_session_factory() as session:
+        db_token_family = await session.scalar(
+            select(TokenFamily)
+            .where(TokenFamily.user_id == user.id)
+        )
+
+        assert db_token_family
+        assert db_token_family.revoked_at is not None
+
         db_token = await session.scalar(
             select(RefreshToken)
             .where(RefreshToken.token_hash == token_hash)
         )
 
         assert db_token
-        assert db_token.user_id == user.id
+        assert db_token.token_family_id == db_token_family.id
         assert db_token.revoked_at is not None
 
         assert before <= db_token.revoked_at <= after
@@ -1333,6 +1444,14 @@ async def test_logged_out_refresh_token_cannot_be_used(
     token_hash = security.hash_refresh_token(old_token)
 
     async with test_session_factory() as session:
+        db_token_family = await session.scalar(
+            select(TokenFamily)
+            .where(TokenFamily.user_id == user.id)
+        )
+
+        assert db_token_family
+        assert db_token_family.revoked_at is not None
+
         db_token = await session.scalar(
             select(RefreshToken)
             .where(RefreshToken.token_hash == token_hash)
@@ -1352,7 +1471,8 @@ async def test_logged_out_refresh_token_cannot_be_used(
 
 async def test_repeated_logout_succeeds(
         client,
-        db_saved_user_hashed_pw
+        db_saved_user_hashed_pw,
+        test_session_factory
 ) -> None:
     user, pw = db_saved_user_hashed_pw
 
@@ -1365,12 +1485,33 @@ async def test_repeated_logout_succeeds(
 
     assert response.status_code == 204
 
+    async with test_session_factory() as session:
+        token_family_1 = await session.scalar(
+            select(TokenFamily)
+            .where(TokenFamily.user_id == user.id)
+        )
+
+        assert token_family_1
+        assert token_family_1.revoked_at is not None
+
     response = await client.post(
         url=AUTH_V1_PREFIX + "/logout",
         headers=_refresh_cookie_header(token)
     )
 
     assert response.status_code == 204
+
+    async with test_session_factory() as session:
+        token_family_2 = await session.scalar(
+            select(TokenFamily)
+            .where(TokenFamily.user_id == user.id)
+        )
+
+        assert token_family_2
+        assert token_family_2.revoked_at is not None
+
+    # Verify token family revocation timestamp remained unchanged
+    assert token_family_1.revoked_at == token_family_2.revoked_at
 
 
 async def test_logout_without_cookie_succeeds(
@@ -1455,14 +1596,29 @@ async def test_after_logout_other_auth_sessions_remain_unaffected(
             .where(RefreshToken.token_hash == token2_hash)
         )
 
+        db_token_family_1 = await session.scalar(
+            select(TokenFamily)
+            .where(TokenFamily.id == db_token1.token_family_id)
+        )
+
+        db_token_family_2 = await session.scalar(
+            select(TokenFamily)
+            .where(TokenFamily.id == db_token2.token_family_id)
+        )
+
         assert db_token1
         assert db_token2
 
-        assert db_token1.user_id == db_token2.user_id
+        assert db_token_family_1
+        assert db_token_family_2
+
         assert db_token1.token_hash != db_token2.token_hash
 
         assert db_token1.revoked_at is not None
         assert db_token2.revoked_at is None
+
+        assert db_token_family_1.revoked_at is not None
+        assert db_token_family_2.revoked_at is None
 
     # Token 1 not valid for use, returns 401
     response = await client.post(
@@ -1483,7 +1639,8 @@ async def test_after_logout_other_auth_sessions_remain_unaffected(
 
 async def test_db_failure_does_not_falsely_report_successful_logout(
         client,
-        db_saved_user_hashed_pw
+        db_saved_user_hashed_pw,
+        test_session_factory
 ) -> None:
     user, pw = db_saved_user_hashed_pw
 
@@ -1498,8 +1655,8 @@ async def test_db_failure_does_not_falsely_report_successful_logout(
             base_url="https://test"
     ) as failure_client:
         with patch(
-            "src.repositories.refresh_token_repository.RefreshTokenRepository.revoke_token",
-            side_effect=IntegrityError("Forced DB error", None, None)
+                "src.repositories.refresh_token_repository.RefreshTokenRepository.revoke_token",
+                side_effect=IntegrityError("Forced DB error", None, None)
         ) as mock_revoke:
             response = await failure_client.post(
                 url=AUTH_V1_PREFIX + "/logout",
@@ -1511,3 +1668,43 @@ async def test_db_failure_does_not_falsely_report_successful_logout(
     assert response.status_code == 500
     assert "set-cookie" not in response.headers
     assert "access_token" not in response.text
+
+    # Verify both token family and token revocation was rolled back
+    async with test_session_factory() as session:
+        token_family = await session.scalar(
+            select(TokenFamily)
+            .where(TokenFamily.user_id == user.id)
+        )
+
+        assert token_family
+        assert token_family.revoked_at is None
+
+        token = await session.scalar(
+            select(RefreshToken)
+            .where(RefreshToken.token_family_id == token_family.id)
+        )
+
+        assert token
+        assert token.revoked_at is None
+
+
+async def test_family_revocation_occurring_before_family_creation(
+        db_saved_user_hashed_pw,
+        test_session_factory
+) -> None:
+    user, _ = db_saved_user_hashed_pw
+
+    current = datetime.now(timezone.utc)
+    past = current - timedelta(days=2)
+
+    token_family = TokenFamily(
+        user_id=user.id,
+        created_at=current,
+        revoked_at=past
+    )
+
+    with pytest.raises(IntegrityError) as exc_info:
+        async with test_session_factory.begin() as session:
+            session.add(token_family)
+
+    assert exc_info.value.orig.sqlstate == "23514"
