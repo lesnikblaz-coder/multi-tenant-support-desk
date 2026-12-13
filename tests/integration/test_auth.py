@@ -1708,3 +1708,300 @@ async def test_family_revocation_occurring_before_family_creation(
             session.add(token_family)
 
     assert exc_info.value.orig.sqlstate == "23514"
+
+
+async def test_failed_initial_token_insertion_rolls_back_family_creation(
+        db_saved_user_hashed_pw,
+        test_session_factory,
+        client
+) -> None:
+    user, pw = db_saved_user_hashed_pw
+
+    # Create a client that allows us to inspect HTTP 500 responses
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(
+            app=app,
+            raise_app_exceptions=False
+        ),
+        base_url="https://test"
+    ) as failure_client:
+        with patch(
+            "src.repositories.refresh_token_repository.RefreshTokenRepository.add",
+            side_effect=IntegrityError("Forced DB error", None, None)
+        ) as mock_add:
+            response = await failure_client.post(
+                url=AUTH_V1_PREFIX + "/login",
+                json={
+                    "email": user.email,
+                    "password": pw
+                }
+            )
+
+            mock_add.assert_called_once()
+
+    assert response.status_code == 500
+    assert "set-cookie" not in response.headers
+    assert "access_token" not in response.text
+
+    async with test_session_factory() as session:
+        family = await session.scalar(
+            select(TokenFamily)
+            .where(TokenFamily.user_id == user.id)
+        )
+
+        token = await session.scalar(
+            select(RefreshToken)
+        )
+
+        assert family is None
+        assert token is None
+
+
+async def test_reuse_detection_does_not_revoke_other_families(
+        client,
+        db_saved_user_hashed_pw,
+        test_session_factory
+) -> None:
+    user, pw = db_saved_user_hashed_pw
+
+    token1 = await _login_and_get_refresh_token(client, user, pw)
+    token2 = await _login_and_get_refresh_token(client, user, pw)
+
+    # Rotate the token belonging to the first family.
+    response = await client.post(
+        url=AUTH_V1_PREFIX + "/refresh",
+        headers=_refresh_cookie_header(token1)
+    )
+
+    assert response.status_code == 200
+
+    # Replay the consumed token to trigger reuse detection.
+    response = await client.post(
+        url=AUTH_V1_PREFIX + "/refresh",
+        headers=_refresh_cookie_header(token1)
+    )
+
+    assert response.status_code == 401
+
+    async with test_session_factory() as session:
+        family1 = await session.scalar(
+            select(TokenFamily)
+            .join(RefreshToken)
+            .where(
+                RefreshToken.token_hash == security.hash_refresh_token(token1)
+            )
+        )
+
+        family2 = await session.scalar(
+            select(TokenFamily)
+            .join(RefreshToken)
+            .where(
+                RefreshToken.token_hash == security.hash_refresh_token(token2)
+            )
+        )
+
+        assert family1 is not None
+        assert family2 is not None
+
+        assert family1.id != family2.id
+        assert family1.user_id == family2.user_id == user.id
+
+        assert family1.revoked_at is not None
+        assert family2.revoked_at is None
+
+    # Verify the second authentication session remains usable.
+    response = await client.post(
+        url=AUTH_V1_PREFIX + "/refresh",
+        headers=_refresh_cookie_header(token2)
+    )
+
+    assert response.status_code == 200
+
+
+async def test_reusing_expired_consumed_token_does_not_revoke_family(
+        client,
+        db_saved_user_hashed_pw,
+        test_session_factory
+) -> None:
+    user, _ = db_saved_user_hashed_pw
+
+    current = datetime.now(timezone.utc)
+    created_at = current - timedelta(days=3)
+    consumed_at = current - timedelta(days=2)
+    expires_at = current - timedelta(days=1)
+
+    old_token = security.generate_refresh_token()
+    replacement_token = security.generate_refresh_token()
+
+    # Simulate a historical session that has already expired.
+    async with test_session_factory.begin() as session:
+        family = TokenFamily(
+            user_id=user.id,
+            created_at=created_at
+        )
+
+        session.add(family)
+        await session.flush()
+
+        session.add_all([
+            RefreshToken(
+                token_family_id=family.id,
+                token_hash=security.hash_refresh_token(old_token),
+                created_at=created_at,
+                expires_at=expires_at,
+                revoked_at=consumed_at
+            ),
+            RefreshToken(
+                token_family_id=family.id,
+                token_hash=security.hash_refresh_token(replacement_token),
+                created_at=consumed_at,
+                expires_at=expires_at
+            )
+        ])
+
+    # Replay the expired, previously consumed token.
+    response = await client.post(
+        url=AUTH_V1_PREFIX + "/refresh",
+        headers=_refresh_cookie_header(old_token)
+    )
+
+    assert response.status_code == 401
+    assert "set-cookie" not in response.headers
+    assert "access_token" not in response.json()
+
+    async with test_session_factory() as session:
+        db_family = await session.get(TokenFamily, family.id)
+
+        assert db_family is not None
+        assert db_family.revoked_at is None
+
+        result = await session.scalars(
+            select(RefreshToken)
+            .where(RefreshToken.token_family_id == family.id)
+        )
+
+        assert len(result.all()) == 2
+
+
+async def test_unrevoked_token_in_revoked_family_is_rejected(
+        client,
+        db_saved_user_hashed_pw,
+        test_session_factory
+) -> None:
+    user, pw = db_saved_user_hashed_pw
+
+    token = await _login_and_get_refresh_token(client, user, pw)
+    token_hash = security.hash_refresh_token(token)
+
+    async with test_session_factory.begin() as session:
+        db_token = await session.scalar(
+            select(RefreshToken)
+            .where(RefreshToken.token_hash == token_hash)
+        )
+
+        assert db_token is not None
+        assert db_token.revoked_at is None
+        assert db_token.expires_at > datetime.now(timezone.utc)
+
+        family = await session.get(TokenFamily, db_token.token_family_id)
+
+        assert family is not None
+        assert family.revoked_at is None
+
+        # Revoke only the family, not the individual token.
+        family.revoked_at = datetime.now(timezone.utc)
+
+    response = await client.post(
+        url=AUTH_V1_PREFIX + "/refresh",
+        headers=_refresh_cookie_header(token)
+    )
+
+    assert response.status_code == 401
+    assert "set-cookie" not in response.headers
+    assert "access_token" not in response.json()
+
+    async with test_session_factory() as session:
+        db_token = await session.scalar(
+            select(RefreshToken)
+            .where(RefreshToken.token_hash == token_hash)
+        )
+
+        assert db_token is not None
+        assert db_token.revoked_at is None
+
+        result = await session.scalars(
+            select(RefreshToken)
+            .where(RefreshToken.token_family_id == family.id)
+        )
+
+        assert len(result.all()) == 1
+
+
+async def test_logout_using_rotated_token_invalidates_replacement(
+        client,
+        db_saved_user_hashed_pw,
+        test_session_factory
+) -> None:
+    user, pw = db_saved_user_hashed_pw
+
+    old_token = await _login_and_get_refresh_token(client, user, pw)
+
+    # Rotate the original token.
+    response = await client.post(
+        url=AUTH_V1_PREFIX + "/refresh",
+        headers=_refresh_cookie_header(old_token)
+    )
+
+    assert response.status_code == 200
+
+    new_token = response.cookies.get(settings.REFRESH_TOKEN_COOKIE_ALIAS)
+
+    assert new_token
+    assert new_token != old_token
+
+    # Logout using the already-consumed token.
+    response = await client.post(
+        url=AUTH_V1_PREFIX + "/logout",
+        headers=_refresh_cookie_header(old_token)
+    )
+
+    assert response.status_code == 204
+
+    async with test_session_factory() as session:
+        db_old_token = await session.scalar(
+            select(RefreshToken)
+            .where(
+                RefreshToken.token_hash == security.hash_refresh_token(old_token)
+            )
+        )
+
+        db_new_token = await session.scalar(
+            select(RefreshToken)
+            .where(
+                RefreshToken.token_hash == security.hash_refresh_token(new_token)
+            )
+        )
+
+        assert db_old_token is not None
+        assert db_new_token is not None
+
+        assert db_old_token.revoked_at is not None
+        assert db_old_token.token_family_id == db_new_token.token_family_id
+
+        family = await session.get(
+            TokenFamily,
+            db_new_token.token_family_id
+        )
+
+        assert family is not None
+        assert family.revoked_at is not None
+
+    # The replacement must no longer be usable.
+    response = await client.post(
+        url=AUTH_V1_PREFIX + "/refresh",
+        headers=_refresh_cookie_header(new_token)
+    )
+
+    assert response.status_code == 401
+    assert "set-cookie" not in response.headers
+    assert "access_token" not in response.json()
