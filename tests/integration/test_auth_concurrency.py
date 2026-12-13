@@ -43,7 +43,6 @@ async def test_session_factory(test_engine):
             )
 
 
-
 async def test_concurrent_refresh_requests(
         client,
         db_saved_user_hashed_pw,
@@ -101,7 +100,6 @@ async def test_concurrent_refresh_requests(
     assert new_token
     assert new_token != old_token
 
-
     async with test_session_factory() as session:
         token_families = await session.scalars(
             select(TokenFamily)
@@ -143,3 +141,77 @@ async def test_concurrent_refresh_requests(
     )
 
     assert response.status_code == 401
+
+
+async def test_concurrent_logout_and_refresh_cannot_leave_a_usable_refresh_token(
+        client,
+        db_saved_user_hashed_pw,
+        test_session_factory
+) -> None:
+    user, pw = db_saved_user_hashed_pw
+
+    login_response = await client.post(
+        url=AUTH_V1_PREFIX + "/login",
+        json={
+            "email": user.email,
+            "password": pw
+        }
+    )
+
+    assert login_response.status_code == 200
+
+    token = login_response.cookies.get(
+        settings.REFRESH_TOKEN_COOKIE_ALIAS
+    )
+
+    assert token
+
+    headers = {
+        "Cookie": f"{settings.REFRESH_TOKEN_COOKIE_ALIAS}={token}"
+    }
+
+    async with asyncio.timeout(10.0):
+        refresh_response, logout_response = await asyncio.gather(
+            client.post(
+                url=AUTH_V1_PREFIX + "/refresh",
+                headers=headers
+            ),
+            client.post(
+                url=AUTH_V1_PREFIX + "/logout",
+                headers=headers
+            )
+        )
+
+    assert refresh_response.status_code in {200, 401}
+    assert logout_response.status_code == 204
+
+    # Assert token family is revoked in either scenario
+    async with test_session_factory() as session:
+        family = await session.scalar(
+            select(TokenFamily)
+            .join(RefreshToken)
+            .where(
+                RefreshToken.token_hash == security.hash_refresh_token(token)
+            )
+        )
+
+        assert family is not None
+        assert family.user_id == user.id
+        assert family.revoked_at is not None
+
+    # If a replacement token was issued, attempting to use it must return 401
+    if refresh_response.status_code == 200:
+        new_token = refresh_response.cookies.get(
+            settings.REFRESH_TOKEN_COOKIE_ALIAS
+        )
+
+        assert new_token is not None
+
+        response = await client.post(
+            url=AUTH_V1_PREFIX + "/refresh",
+            headers={
+                "Cookie": f"{settings.REFRESH_TOKEN_COOKIE_ALIAS}={new_token}"
+            }
+        )
+
+        assert response.status_code == 401
