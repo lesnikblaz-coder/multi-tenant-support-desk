@@ -37,3 +37,10 @@ class RefreshTokenReuseError(AppException):
 
     status_code = 401
     detail = "Invalid refresh token."
+
+
+class OrganizationNotFoundError(AppException):
+    """Raised when an organization for that user is not found or users membership has been removed."""
+
+    status_code = 404
+    detail = "Organization not found."
