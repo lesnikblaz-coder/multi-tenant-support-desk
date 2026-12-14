@@ -1,0 +1,56 @@
+from uuid import UUID
+from fastapi import APIRouter, status
+
+from src.schemas.organization import OrganizationResponse, OrganizationCreateRequest
+from src.api.dependencies import OrganizationServiceDep, CurrentUserDep
+
+ORGANIZATIONS_V1_PREFIX = "/v1/organizations"
+
+v1organization = APIRouter(
+    prefix=ORGANIZATIONS_V1_PREFIX,
+    tags=["Organization"]
+)
+
+
+@v1organization.post(
+    "",
+    response_model=OrganizationResponse,
+    status_code=status.HTTP_201_CREATED
+)
+async def create(
+        request: OrganizationCreateRequest,
+        service: OrganizationServiceDep,
+        user: CurrentUserDep
+) -> OrganizationResponse:
+    return await service.create(
+        user_id=user.id,
+        name=request.name
+    )
+
+
+@v1organization.get(
+    "",
+    response_model=list[OrganizationResponse],
+    status_code=status.HTTP_200_OK
+)
+async def get(
+        service: OrganizationServiceDep,
+        user: CurrentUserDep
+) -> list[OrganizationResponse]:
+    return await service.get_for_user(user.id)
+
+
+@v1organization.get(
+    "/{organization_id}",
+    response_model=OrganizationResponse,
+    status_code=status.HTTP_200_OK
+)
+async def get_by_id(
+        organization_id: UUID,
+        service: OrganizationServiceDep,
+        user: CurrentUserDep
+) -> OrganizationResponse:
+    return await service.get_by_id(
+        user_id=user.id,
+        organization_id=organization_id
+    )
