@@ -14,8 +14,12 @@ from src.db.models.user import User
 from src.db.models.organization import Organization
 from src.db.models.token_family import TokenFamily
 from src.main import app
-from src.api.dependencies import _get_auth_service
+from src.api.dependencies import (
+    _get_auth_service,
+    _get_organization_service
+)
 from src.services.auth_service import AuthService
+from src.services.organization_service import OrganizationService
 from src.repositories.user_repository import UserRepository
 from src.repositories.token_family_repository import TokenFamilyRepository
 from src.core.security import hash_password
@@ -93,7 +97,13 @@ async def client(test_session_factory):
             session_factory=test_session_factory
         )
 
+    def _override_organization_service() -> OrganizationService:
+        return OrganizationService(
+            session_factory=test_session_factory
+        )
+
     app.dependency_overrides[_get_auth_service] = _override_auth_service
+    app.dependency_overrides[_get_organization_service] = _override_organization_service
 
     try:
         async with httpx.AsyncClient(
