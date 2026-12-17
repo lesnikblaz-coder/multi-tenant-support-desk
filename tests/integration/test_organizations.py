@@ -45,6 +45,8 @@ async def test_organization_creation_persists_with_creator_as_admin(
 
     data = response.json()
 
+    assert set(data) == {"id", "name"}
+
     organization = OrganizationResponse.model_validate(data)
 
     assert organization.name == "Test Organization"
@@ -160,7 +162,37 @@ async def test_invalid_names_get_rejected_surrounding_whitespace_normalized(
     response = await client.post(
         url=ORGANIZATIONS_V1_PREFIX,
         json={
-            "name": " INVAL!!!ID 123 ORGANIZATION =#=??? NAME???"
+            "name": ""
+        },
+        headers=_get_access(user.id)
+    )
+
+    assert response.status_code == 422
+
+    response = await client.post(
+        url=ORGANIZATIONS_V1_PREFIX,
+        json={
+            "name": "              "
+        },
+        headers=_get_access(user.id)
+    )
+
+    assert response.status_code == 422
+
+    response = await client.post(
+        url=ORGANIZATIONS_V1_PREFIX,
+        json={
+            "name": 123
+        },
+        headers=_get_access(user.id)
+    )
+
+    assert response.status_code == 422
+
+    response = await client.post(
+        url=ORGANIZATIONS_V1_PREFIX,
+        json={
+            "name": ''.join("a" for _ in range(500)) # max_length=255
         },
         headers=_get_access(user.id)
     )
@@ -187,6 +219,137 @@ async def test_invalid_names_get_rejected_surrounding_whitespace_normalized(
 
         assert organization is not None
         assert organization.name == "Test WHITESPACES"
+
+
+async def test_duplicate_organization_names_accepted(
+       client,
+        db_saved_user_hashed_pw,
+        test_session_factory
+) -> None:
+    user, pw = db_saved_user_hashed_pw
+
+    response1 = await client.post(
+        url=ORGANIZATIONS_V1_PREFIX,
+        json={
+            "name": "Duplicate Company"
+        },
+        headers=_get_access(user.id)
+    )
+
+    assert response1.status_code == 201
+
+    response2 = await client.post(
+        url=ORGANIZATIONS_V1_PREFIX,
+        json={
+            "name": "Duplicate Company"
+        },
+        headers=_get_access(user.id)
+    )
+
+    assert response2.status_code == 201
+
+    data1 = response1.json()
+    data2 = response2.json()
+
+    assert data1 is not None
+    assert data2 is not None
+
+    assert data1 != data2
+
+    assert data1["id"] != data2["id"]
+    assert data1["name"] == data2["name"]
+
+    """
+    SELECT o.*
+    FROM organizations o
+    INNER JOIN organization_memberships om
+        ON om.organization_id = o.id
+    WHERE
+        om.user_id = :user.id
+        AND om.removed_at IS NULL
+        AND om.role = 'ADMIN';
+    """
+
+    async with test_session_factory() as s:
+        query = await s.scalars(
+            select(Organization)
+            .join(
+                OrganizationMembership,
+                OrganizationMembership.organization_id == Organization.id
+            )
+            .where(
+                OrganizationMembership.user_id == user.id,
+                OrganizationMembership.removed_at.is_(None),
+                OrganizationMembership.role == UserRole.ADMIN
+            )
+        )
+
+        result = query.all()
+        assert result is not None
+
+        organizations = [o for o in result]
+        set_of_names = {o.name for o in organizations}
+
+        assert len(organizations) == 2
+        assert len(set_of_names) == 1
+        assert set_of_names == {"Duplicate Company"}
+
+
+async def test_get_organization_returns_requested_organization_among_multiple_memberships(
+        client,
+        db_saved_user_hashed_pw,
+        organization_factory,
+        test_session_factory
+) -> None:
+    user, _ = db_saved_user_hashed_pw
+    first = organization_factory("First Active Organization")
+    second = organization_factory("Second Active Organization")
+    third = organization_factory("Third Active Organization")
+
+    async with test_session_factory.begin() as s:
+        s.add_all([
+            OrganizationMembership(user_id=user.id, organization=first),
+            OrganizationMembership(user_id=user.id, organization=second),
+            OrganizationMembership(user_id=user.id, organization=third),
+        ])
+
+    async with test_session_factory() as s:
+        query = await s.scalars(
+            select(Organization)
+            .join(
+                OrganizationMembership
+            )
+            .where(
+                OrganizationMembership.user_id == user.id,
+                OrganizationMembership.removed_at.is_(None)
+            )
+        )
+
+        result = query.all()
+        organizations = [o for o in result]
+        assert len(organizations) == 3
+
+    response1 = await client.get(
+        url=f"{ORGANIZATIONS_V1_PREFIX}/{second.id}",
+        headers=_get_access(user.id)
+    )
+
+    assert response1.status_code == 200
+    assert response1.json() == {
+        "id": str(second.id),
+        "name": second.name
+    }
+
+    response2 = await client.get(
+        url=f"{ORGANIZATIONS_V1_PREFIX}/{first.id}",
+        headers=_get_access(user.id)
+    )
+
+    assert response2.status_code == 200
+    assert response2.json() == {
+        "id": str(first.id),
+        "name": first.name
+    }
 
 
 async def test_list_organizations_returns_only_active_memberships(
