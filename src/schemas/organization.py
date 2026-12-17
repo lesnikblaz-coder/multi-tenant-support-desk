@@ -11,10 +11,9 @@ class OrganizationResponse(BaseModel):
 OrganizationName = Annotated[
     str,
     StringConstraints(
-        min_length=2,
+        min_length=1,
         max_length=255,
-        strip_whitespace=True,
-        pattern=r"^[a-zA-Z][a-zA-Z .&'-]*$"
+        strip_whitespace=True
     )
 ]
 
