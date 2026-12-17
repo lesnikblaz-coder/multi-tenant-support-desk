@@ -21,7 +21,8 @@ class OrganizationMembership(Base):
 
     user_id: Mapped[UUID] = mapped_column(
         ForeignKey("users.id"),
-        primary_key=True
+        primary_key=True,
+        index=True
     )
 
     role: Mapped[UserRole] = mapped_column(
