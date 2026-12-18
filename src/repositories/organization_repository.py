@@ -42,3 +42,12 @@ class OrganizationRepository:
         )
 
         return organizations.all()
+
+    async def get_by_id_for_update(self, organization_id: UUID) -> Organization | None:
+        return await self.session.scalar(
+            select(Organization)
+            .where(
+                Organization.id == organization_id
+            )
+            .with_for_update()
+        )
