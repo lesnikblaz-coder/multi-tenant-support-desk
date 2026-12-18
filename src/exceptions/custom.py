@@ -44,3 +44,13 @@ class OrganizationNotFoundError(AppException):
 
     status_code = 404
     detail = "Organization not found."
+
+
+class LastActiveAdminError(AppException):
+    status_code = 409
+    detail = "An organization must have at least one active administrator."
+
+
+class NotAuthorizedError(AppException):
+    status_code = 403
+    detail = "Not authorized"
