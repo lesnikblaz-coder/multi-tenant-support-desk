@@ -54,3 +54,20 @@ async def get_by_id(
         user_id=user.id,
         organization_id=organization_id
     )
+
+
+@v1organization.delete(
+    "/{organization_id}/members/{user_id}",
+    status_code=status.HTTP_204_NO_CONTENT
+)
+async def delete_membership(
+        organization_id: UUID,
+        user_id: UUID,
+        service: OrganizationServiceDep,
+        user: CurrentUserDep
+) -> None:
+    await service.remove_membership(
+        user_id=user.id,
+        organization_id=organization_id,
+        remove_user_id=user_id
+    )
