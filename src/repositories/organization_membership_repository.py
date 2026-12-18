@@ -1,8 +1,11 @@
 from uuid import UUID
-from sqlalchemy import select
+from datetime import datetime, timezone
+from sqlalchemy import select, update, func
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.db.models.organization_membership import OrganizationMembership
+from src.db.models.user import User
+from src.enums import UserRole
 
 
 class OrganizationMembershipRepository:
@@ -34,3 +37,50 @@ class OrganizationMembershipRepository:
 
     def assign_membership(self, organization_membership: OrganizationMembership) -> None:
        self.session.add(organization_membership)
+
+    async def remove_membership(self, organization_id: UUID, remove_user_id: UUID) -> None:
+        await self.session.execute(
+            update(OrganizationMembership)
+            .where(
+                OrganizationMembership.organization_id == organization_id,
+                OrganizationMembership.user_id == remove_user_id,
+                OrganizationMembership.removed_at.is_(None)
+            )
+            .values(
+                removed_at = datetime.now(timezone.utc)
+            )
+        )
+
+    async def count_remaining_active_admins(
+            self,
+            *,
+            organization_id: UUID,
+            remove_user_id: UUID
+    ) -> int:
+        """
+        SELECT COUNT(*)
+        FROM organization_memberships om
+        INNER JOIN users u
+            ON u.id = om.user_id
+        WHERE
+            om.organization_id = :organization_id
+            AND om.user_id <> :remove_user_id
+            AND om.role = 'ADMIN'
+            AND om.removed_at IS NULL
+            AND u.is_active IS TRUE;
+        """
+        return await self.session.scalar(
+            select(func.count())
+            .select_from(OrganizationMembership)
+            .join(
+                User,
+                User.id == OrganizationMembership.user_id
+            )
+            .where(
+                OrganizationMembership.organization_id == organization_id,
+                OrganizationMembership.user_id != remove_user_id,
+                OrganizationMembership.role == UserRole.ADMIN,
+                OrganizationMembership.removed_at.is_(None),
+                User.is_active.is_(True)
+            )
+        )
