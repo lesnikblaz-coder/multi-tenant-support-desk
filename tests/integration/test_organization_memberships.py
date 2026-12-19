@@ -52,6 +52,7 @@ async def test_organization_membership_successfully_removed(
     )
 
     assert response.status_code == 204
+    assert response.content == b""
 
     memberships = await _get_membership_states(test_session_factory)
 
@@ -289,11 +290,13 @@ async def test_membership_removal_checks_requester_role_before_target_membership
     admin = user_factory("admin")
     target = user_factory("target")
     organization = organization_factory("Organization")
+    other_organization = organization_factory("Other Organization")
 
     async with test_session_factory.begin() as s:
         s.add_all([
             OrganizationMembership(user_id=requester.id, organization=organization, role=role),
             OrganizationMembership(user=admin, organization=organization, role=UserRole.ADMIN),
+            OrganizationMembership(user_id=requester.id, organization=other_organization, role=UserRole.ADMIN),
             target
         ])
 
@@ -307,7 +310,8 @@ async def test_membership_removal_checks_requester_role_before_target_membership
 
     assert await _get_membership_states(test_session_factory) == {
         (organization.id, requester.id): (role, None),
-        (organization.id, admin.id): (UserRole.ADMIN, None)
+        (organization.id, admin.id): (UserRole.ADMIN, None),
+        (other_organization.id, requester.id): (UserRole.ADMIN, None)
     }
 
 
