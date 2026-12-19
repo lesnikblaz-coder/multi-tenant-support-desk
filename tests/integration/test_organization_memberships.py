@@ -483,3 +483,296 @@ async def test_membership_removal_is_isolated_to_requested_organization(
 
         assert db_target is not None
         assert db_target.is_active is True
+
+
+async def test_sole_admin_successfully_removes_agent(
+        client,
+        test_session_factory,
+        db_saved_user_hashed_pw,
+        user_factory,
+        organization_factory
+) -> None:
+    admin, _ = db_saved_user_hashed_pw
+    agent = user_factory("agent")
+    organization = organization_factory("Organization")
+
+    async with test_session_factory.begin() as s:
+        s.add_all([
+            OrganizationMembership(user_id=admin.id, organization=organization, role=UserRole.ADMIN),
+            OrganizationMembership(user=agent, organization=organization, role=UserRole.AGENT)
+        ])
+
+    response = await client.delete(
+        url=f"{ORGANIZATIONS_V1_PREFIX}/{organization.id}/members/{agent.id}",
+        headers=_get_access(admin.id)
+    )
+
+    assert response.status_code == 204
+    assert response.content == b""
+
+    memberships = await _get_membership_states(test_session_factory)
+    role, removed_at = memberships.pop((organization.id, agent.id))
+
+    assert role == UserRole.AGENT
+    assert removed_at is not None
+    assert memberships == {
+        (organization.id, admin.id): (UserRole.ADMIN, None)
+    }
+
+
+async def test_admin_successfully_removes_another_active_admin(
+        client,
+        test_session_factory,
+        db_saved_user_hashed_pw,
+        user_factory,
+        organization_factory
+) -> None:
+    admin, _ = db_saved_user_hashed_pw
+    target_admin = user_factory("target_admin")
+    organization = organization_factory("Organization")
+
+    async with test_session_factory.begin() as s:
+        s.add_all([
+            OrganizationMembership(user_id=admin.id, organization=organization, role=UserRole.ADMIN),
+            OrganizationMembership(user=target_admin, organization=organization, role=UserRole.ADMIN)
+        ])
+
+    response = await client.delete(
+        url=f"{ORGANIZATIONS_V1_PREFIX}/{organization.id}/members/{target_admin.id}",
+        headers=_get_access(admin.id)
+    )
+
+    assert response.status_code == 204
+    assert response.content == b""
+
+    memberships = await _get_membership_states(test_session_factory)
+    role, removed_at = memberships.pop((organization.id, target_admin.id))
+
+    assert role == UserRole.ADMIN
+    assert removed_at is not None
+    assert memberships == {
+        (organization.id, admin.id): (UserRole.ADMIN, None)
+    }
+
+
+async def test_admin_removes_themselves_with_another_active_admin_remaining(
+        client,
+        test_session_factory,
+        db_saved_user_hashed_pw,
+        user_factory,
+        organization_factory
+) -> None:
+    admin, _ = db_saved_user_hashed_pw
+    other_admin = user_factory("other_admin")
+    organization = organization_factory("Organization")
+
+    async with test_session_factory.begin() as s:
+        s.add_all([
+            OrganizationMembership(user_id=admin.id, organization=organization, role=UserRole.ADMIN),
+            OrganizationMembership(user=other_admin, organization=organization, role=UserRole.ADMIN)
+        ])
+
+    response = await client.delete(
+        url=f"{ORGANIZATIONS_V1_PREFIX}/{organization.id}/members/{admin.id}",
+        headers=_get_access(admin.id)
+    )
+
+    assert response.status_code == 204
+    assert response.content == b""
+
+    memberships = await _get_membership_states(test_session_factory)
+    role, removed_at = memberships.pop((organization.id, admin.id))
+
+    assert role == UserRole.ADMIN
+    assert removed_at is not None
+    assert memberships == {
+        (organization.id, other_admin.id): (UserRole.ADMIN, None)
+    }
+
+
+async def test_last_active_admin_cannot_remove_themselves(
+        client,
+        test_session_factory,
+        db_saved_user_hashed_pw,
+        user_factory,
+        organization_factory
+) -> None:
+    admin, _ = db_saved_user_hashed_pw
+    agent = user_factory("agent")
+    organization = organization_factory("Organization")
+
+    async with test_session_factory.begin() as s:
+        s.add_all([
+            OrganizationMembership(user_id=admin.id, organization=organization, role=UserRole.ADMIN),
+            OrganizationMembership(user=agent, organization=organization, role=UserRole.AGENT)
+        ])
+
+    response = await client.delete(
+        url=f"{ORGANIZATIONS_V1_PREFIX}/{organization.id}/members/{admin.id}",
+        headers=_get_access(admin.id)
+    )
+
+    assert response.status_code == 409
+    assert response.json() == {"detail": "An organization must have at least one active administrator."}
+
+    memberships = await _get_membership_states(test_session_factory)
+
+    assert memberships == {
+        (organization.id, admin.id): (UserRole.ADMIN, None),
+        (organization.id, agent.id): (UserRole.AGENT, None)
+    }
+
+
+async def test_deactivated_admin_does_not_permit_last_active_admin_removal(
+        client,
+        test_session_factory,
+        db_saved_user_hashed_pw,
+        user_factory,
+        organization_factory
+) -> None:
+    admin, _ = db_saved_user_hashed_pw
+    deactivated_admin = user_factory("deactivated_admin")
+    deactivated_admin.is_active = False
+    organization = organization_factory("Organization")
+
+    async with test_session_factory.begin() as s:
+        s.add_all([
+            OrganizationMembership(user_id=admin.id, organization=organization, role=UserRole.ADMIN),
+            OrganizationMembership(user=deactivated_admin, organization=organization, role=UserRole.ADMIN)
+        ])
+
+    response = await client.delete(
+        url=f"{ORGANIZATIONS_V1_PREFIX}/{organization.id}/members/{admin.id}",
+        headers=_get_access(admin.id)
+    )
+
+    assert response.status_code == 409
+    assert response.json() == {"detail": "An organization must have at least one active administrator."}
+
+    memberships = await _get_membership_states(test_session_factory)
+
+    assert memberships == {
+        (organization.id, deactivated_admin.id): (UserRole.ADMIN, None),
+        (organization.id, admin.id): (UserRole.ADMIN, None)
+    }
+
+    async with test_session_factory() as s:
+        db_other_admin = await s.scalar(
+            select(User)
+            .where(User.id == deactivated_admin.id)
+        )
+
+        assert db_other_admin is not None
+        assert db_other_admin.is_active is False
+
+async def test_admin_with_removed_membership_does_not_permit_last_active_admin_removal(
+        client,
+        test_session_factory,
+        db_saved_user_hashed_pw,
+        user_factory,
+        organization_factory
+) -> None:
+    admin, _ = db_saved_user_hashed_pw
+    other_admin = user_factory("other_admin")
+    organization = organization_factory("Organization")
+    removed_at = datetime(2025, 1, 1, tzinfo=timezone.utc)
+
+    async with test_session_factory.begin() as s:
+        s.add_all([
+            OrganizationMembership(user_id=admin.id, organization=organization, role=UserRole.ADMIN),
+            OrganizationMembership(
+                user=other_admin,
+                organization=organization,
+                role=UserRole.ADMIN,
+                removed_at=removed_at)
+        ])
+
+    response = await client.delete(
+        url=f"{ORGANIZATIONS_V1_PREFIX}/{organization.id}/members/{admin.id}",
+        headers=_get_access(admin.id)
+    )
+
+    assert response.status_code == 409
+    assert response.json() == {"detail": "An organization must have at least one active administrator."}
+
+    memberships = await _get_membership_states(test_session_factory)
+
+    assert memberships == {
+        (organization.id, other_admin.id): (UserRole.ADMIN, removed_at),
+        (organization.id, admin.id): (UserRole.ADMIN, None)
+    }
+
+
+async def test_admin_successfully_removes_deactivated_admin(
+        client,
+        test_session_factory,
+        db_saved_user_hashed_pw,
+        user_factory,
+        organization_factory
+) -> None:
+    admin, _ = db_saved_user_hashed_pw
+    deactivated_admin = user_factory("deactivated_admin")
+    deactivated_admin.is_active = False
+    organization = organization_factory("Organization")
+
+    async with test_session_factory.begin() as s:
+        s.add_all([
+            OrganizationMembership(user_id=admin.id, organization=organization, role=UserRole.ADMIN),
+            OrganizationMembership(user=deactivated_admin, organization=organization, role=UserRole.ADMIN)
+        ])
+
+    response = await client.delete(
+        url=f"{ORGANIZATIONS_V1_PREFIX}/{organization.id}/members/{deactivated_admin.id}",
+        headers=_get_access(admin.id)
+    )
+
+    assert response.status_code == 204
+    assert response.content == b""
+
+    memberships = await _get_membership_states(test_session_factory)
+    role, removed_at = memberships.pop((organization.id, deactivated_admin.id))
+
+    assert role == UserRole.ADMIN
+    assert removed_at is not None
+    assert memberships == {
+        (organization.id, admin.id): (UserRole.ADMIN, None)
+    }
+
+
+async def test_ensure_remaining_admin_count_is_correctly_isolated_per_organization(
+        client,
+        test_session_factory,
+        db_saved_user_hashed_pw,
+        user_factory,
+        organization_factory
+) -> None:
+    """Regression test; ensures bypassing the organization_id check in count_remaining_active_admins()
+    doesn't silently succeed, when other organizations have active admins."""
+    admin, _ = db_saved_user_hashed_pw
+    other_org_admin_1 = user_factory("other_org_admin_1")
+    other_org_admin_2 = user_factory("other_org_admin_2")
+    organization = organization_factory("Organization")
+    other_organization = organization_factory("Other Organization")
+
+    async with test_session_factory.begin() as s:
+        s.add_all([
+            OrganizationMembership(user_id=admin.id, organization=organization, role=UserRole.ADMIN),
+            OrganizationMembership(user=other_org_admin_1, organization=other_organization, role=UserRole.ADMIN),
+            OrganizationMembership(user=other_org_admin_2, organization=other_organization, role=UserRole.ADMIN),
+        ])
+
+    response = await client.delete(
+        url=f"{ORGANIZATIONS_V1_PREFIX}/{organization.id}/members/{admin.id}",
+        headers=_get_access(admin.id)
+    )
+
+    assert response.status_code == 409
+    assert response.json() == {"detail": "An organization must have at least one active administrator."}
+
+    memberships = await _get_membership_states(test_session_factory)
+
+    assert memberships == {
+        (organization.id, admin.id): (UserRole.ADMIN, None),
+        (other_organization.id, other_org_admin_1.id): (UserRole.ADMIN, None),
+        (other_organization.id, other_org_admin_2.id): (UserRole.ADMIN, None),
+    }
