@@ -450,6 +450,12 @@ async def test_membership_removal_is_isolated_to_requested_organization(
             OrganizationMembership(user=target, organization=third, role=UserRole.MEMBER)
         ])
 
+    async with test_session_factory() as s:
+        db_target = await s.get(User, target.id)
+
+        assert db_target is not None
+        assert db_target.is_active is True
+
     response = await client.delete(
         url=f"{ORGANIZATIONS_V1_PREFIX}/{organization.id}/members/{target.id}",
         headers=_get_access(admin.id)
@@ -471,3 +477,9 @@ async def test_membership_removal_is_isolated_to_requested_organization(
         (third.id, admin.id): (UserRole.ADMIN, None),
         (third.id, target.id): (UserRole.MEMBER, None)
     }
+
+    async with test_session_factory() as s:
+        db_target = await s.get(User, target.id)
+
+        assert db_target is not None
+        assert db_target.is_active is True
