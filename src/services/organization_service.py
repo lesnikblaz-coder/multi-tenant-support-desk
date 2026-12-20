@@ -22,7 +22,9 @@ class OrganizationService:
         self.session_factory = session_factory
 
     async def create(self, user_id: UUID, name: str) -> OrganizationResponse:
-        """Create organization and assign user as ADMIN"""
+        """Create an organization and assign its creator as the initial administrator.
+
+        Persist the organization and its initial admin membership atomically."""
 
         organization = Organization(
             name=name
@@ -33,12 +35,13 @@ class OrganizationService:
             organization_repo = OrganizationRepository(session)
             organization_membership_repo = OrganizationMembershipRepository(session)
 
-            # Ensure user is valid and active, and row lock for transaction
+            # Lock the creator's account to prevent deactivation during creation
             user = await user_repo.get_by_id_for_update(user_id)
 
             if user is None or user.is_active is False:
                 raise InvalidAccessTokenError()
 
+            # Flush to obtain the generated ID before assigning membership
             await organization_repo.add_and_flush(organization)
 
             organization_membership = OrganizationMembership(
@@ -60,7 +63,7 @@ class OrganizationService:
             user_id: UUID,
             organization_id: UUID
     ) -> OrganizationResponse:
-        """Retrieve organization by id if user has an active membership for given organization."""
+        """Retrieve an organization accessible through the user's active membership."""
         async with self.session_factory() as session:
             repo = OrganizationRepository(session)
 
@@ -78,7 +81,7 @@ class OrganizationService:
         )
 
     async def get_for_user(self, user_id: UUID) -> list[OrganizationResponse]:
-        """Retrieve all organizations for user's active memberships"""
+        """List organizations in which the user has an active membership."""
         async with self.session_factory() as session:
             repo = OrganizationRepository(session)
 
@@ -91,7 +94,11 @@ class OrganizationService:
             ) for o in organizations]
 
     async def remove_membership(self, *, user_id: UUID, organization_id: UUID, remove_user_id: UUID) -> None:
-        """Removes active membership in specified organization"""
+        """Soft-remove a membership as an active administrator of the organization.
+
+        Administrators may remove their own membership or another user's.
+        Removing an administrator must leave at least one active administrator
+        in the organization."""
 
         async with self.session_factory.begin() as session:
             authorization = OrganizationAuthorization(session)
@@ -99,7 +106,9 @@ class OrganizationService:
             organization_repo = OrganizationRepository(session)
             organization_membership_repo = OrganizationMembershipRepository(session)
 
-            # Acquire an organization row lock to prevent business invariant violations with concurrent race conditions
+            # Serialize membership removals within this organization. Without this
+            # lock, concurrent requests could each observe another remaining admin
+            # and both proceed, leaving the organization without an administrator
             organization = await organization_repo.get_by_id_for_update(
                 organization_id
             )
@@ -107,24 +116,24 @@ class OrganizationService:
             if organization is None:
                 raise OrganizationNotFoundError()
 
-            # Revalidate requesting user's active account state and apply row lock
+            # Revalidate the requester's account inside the transaction and lock
+            # it against concurrent deactivation
             user = await user_repo.get_by_id_for_update(user_id)
 
             if user is None or user.is_active is False:
                 raise InvalidAccessTokenError()
 
-            # Ensure requesting user has a valid membership in specified organization
+            # Authorize the requester before resolving the target to avoid
+            # disclosing target membership information to unauthorized users
             request_membership = await authorization.require_membership(
                 user_id=user_id,
                 organization_id=organization_id
             )
 
-            # Assert requesting user is ADMIN
             if request_membership.role != UserRole.ADMIN:
                 raise NotAuthorizedError()
 
-            # Ensure target user has a valid membership in specified organization
-            # If requester is removing itself, skip additional query
+            # Reuse the already validated membership for self-removal.
             if user_id == remove_user_id:
                 target_membership = request_membership
             else:
@@ -133,7 +142,8 @@ class OrganizationService:
                     organization_id=organization_id
                 )
 
-            # If requested removal is on an ADMIN, count organization's active admins (target excluded)
+            # Count only admins with both an active account and an active
+            # membership, excluding the target.
             if target_membership.role == UserRole.ADMIN:
                 remaining_admin_count = await organization_membership_repo.count_remaining_active_admins(
                     organization_id=organization_id,
@@ -143,7 +153,7 @@ class OrganizationService:
                 if remaining_admin_count == 0:
                     raise LastActiveAdminError()
 
-            # Populate removed_at field and retain membership
+            # Preserve membership history by setting removed_at rather than deleting the row.
             await organization_membership_repo.remove_membership(
                 organization_id=organization_id,
                 remove_user_id=remove_user_id
