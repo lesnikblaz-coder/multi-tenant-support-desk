@@ -1,6 +1,8 @@
 from uuid import UUID
 from typing import Annotated
-from pydantic import BaseModel, StringConstraints
+from pydantic import BaseModel, StringConstraints, EmailStr
+
+from src.enums import UserRole
 
 
 class OrganizationResponse(BaseModel):
@@ -20,3 +22,9 @@ OrganizationName = Annotated[
 
 class OrganizationCreateRequest(BaseModel):
     name: OrganizationName
+
+
+class OrganizationMemberResponse(BaseModel):
+    user_id: UUID
+    email: EmailStr
+    role: UserRole
