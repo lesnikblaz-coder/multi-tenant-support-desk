@@ -1,7 +1,7 @@
 from uuid import UUID
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
-from src.schemas.organization import OrganizationResponse
+from src.schemas.organization import OrganizationResponse, OrganizationMemberResponse
 from src.db.models.organization import Organization
 from src.db.models.organization_membership import OrganizationMembership
 from src.repositories.user_repository import UserRepository
@@ -158,3 +158,24 @@ class OrganizationService:
                 organization_id=organization_id,
                 remove_user_id=remove_user_id
             )
+
+    async def get_members(self, user_id: UUID, organization_id: UUID) -> list[OrganizationMemberResponse]:
+        async with self.session_factory() as session:
+            organization_membership_repository = OrganizationMembershipRepository(session)
+            auth = OrganizationAuthorization(session)
+
+            await auth.require_membership(
+                user_id=user_id,
+                organization_id=organization_id
+            )
+
+            members = await organization_membership_repository.get_members(organization_id)
+
+        return [
+            OrganizationMemberResponse(
+                user_id=m["user_id"],
+                email=m["email"],
+                role=m["role"]
+            )
+            for m in members
+        ]
