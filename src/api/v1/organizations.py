@@ -1,7 +1,7 @@
 from uuid import UUID
 from fastapi import APIRouter, status
 
-from src.schemas.organization import OrganizationResponse, OrganizationCreateRequest
+from src.schemas.organization import OrganizationResponse, OrganizationCreateRequest, OrganizationMemberResponse
 from src.api.dependencies import OrganizationServiceDep, CurrentUserDep
 
 ORGANIZATIONS_V1_PREFIX = "/v1/organizations"
@@ -51,6 +51,22 @@ async def get_by_id(
         user: CurrentUserDep
 ) -> OrganizationResponse:
     return await service.get_by_id(
+        user_id=user.id,
+        organization_id=organization_id
+    )
+
+
+@v1organization.get(
+    "/{organization_id}/members",
+    response_model=list[OrganizationMemberResponse],
+    status_code=status.HTTP_200_OK
+)
+async def get_members(
+    organization_id: UUID,
+    service: OrganizationServiceDep,
+    user: CurrentUserDep
+) -> list[OrganizationMemberResponse]:
+    return await service.get_members(
         user_id=user.id,
         organization_id=organization_id
     )
