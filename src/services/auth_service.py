@@ -3,7 +3,7 @@ import asyncio
 from uuid import UUID
 from datetime import datetime, timezone, timedelta
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.ext.asyncio import async_sessionmaker
+from sqlalchemy.ext.asyncio import async_sessionmaker, AsyncSession
 
 from src.core import security
 from src.core.config import settings
@@ -35,7 +35,7 @@ from src.schemas.auth import (
 
 
 class AuthService:
-    def __init__(self, session_factory: async_sessionmaker):
+    def __init__(self, session_factory: async_sessionmaker[AsyncSession]):
         self.session_factory = session_factory
 
     async def register(self, data: UserCredentials) -> UserResponse:

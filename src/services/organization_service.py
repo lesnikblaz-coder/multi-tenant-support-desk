@@ -1,5 +1,5 @@
 from uuid import UUID
-from sqlalchemy.ext.asyncio import async_sessionmaker
+from sqlalchemy.ext.asyncio import async_sessionmaker, AsyncSession
 
 from src.schemas.organization import OrganizationResponse, OrganizationMemberResponse
 from src.db.models.organization import Organization
@@ -18,7 +18,7 @@ from src.core.authorization import OrganizationAuthorization
 
 
 class OrganizationService:
-    def __init__(self, session_factory: async_sessionmaker):
+    def __init__(self, session_factory: async_sessionmaker[AsyncSession]):
         self.session_factory = session_factory
 
     async def create(self, user_id: UUID, name: str) -> OrganizationResponse:
