@@ -44,10 +44,21 @@ class OrganizationRepository:
         return organizations.all()
 
     async def get_by_id_for_update(self, organization_id: UUID) -> Organization | None:
+        """Retrieve an organization by ID while acquiring a FOR UPDATE row lock."""
         return await self.session.scalar(
             select(Organization)
             .where(
                 Organization.id == organization_id
             )
             .with_for_update()
+        )
+
+    async def get_by_id_for_key_share(self, organization_id: UUID) -> Organization | None:
+        """Retrieve an organization by ID while acquiring a FOR KEY SHARE row lock."""
+        return await self.session.scalar(
+            select(Organization)
+            .where(
+                Organization.id == organization_id
+            )
+            .with_for_update(read=True, key_share=True)
         )
