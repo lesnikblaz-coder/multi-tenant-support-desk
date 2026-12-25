@@ -1,4 +1,5 @@
 from uuid import UUID
+from typing import Sequence
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -36,3 +37,20 @@ class UserRepository:
         )
 
         return result.scalar_one_or_none()
+
+    async def get_by_ids_for_update(self, user_ids: Sequence[UUID]) -> Sequence[User]:
+        """
+        SELECT *
+        FROM users
+        WHERE id IN (...)
+        ORDER BY id ASC
+        FOR UPDATE;
+        """
+        result = await self.session.scalars(
+            select(User)
+            .where(User.id.in_(set(user_ids)))
+            .order_by(User.id.asc())
+            .with_for_update()
+        )
+
+        return result.all()
