@@ -1,7 +1,8 @@
 from uuid import UUID
 from datetime import datetime, timezone
-from sqlalchemy import select, update, func, RowMapping
+from sqlalchemy import select, update, func, RowMapping, literal_column
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.dialects.postgresql import insert
 from typing import Sequence
 
 from src.db.models.organization_membership import OrganizationMembership
@@ -111,3 +112,59 @@ class OrganizationMembershipRepository:
         )
 
         return members.mappings().all()
+
+    async def add_or_restore_membership(
+            self,
+            *,
+            organization_id: UUID,
+            target_user_id: UUID,
+            role: UserRole
+    ) -> RowMapping | None:
+        """
+        INSERT INTO organization_memberships AS om (
+            organization_id,
+            user_id,
+            role
+        )
+        VALUES (
+            :organization_id,
+            :user_id,
+            :role
+        )
+        ON CONFLICT (organization_id, user_id)
+        DO UPDATE SET
+            role = EXCLUDED.role,
+            removed_at = NULL
+        WHERE om.removed_at IS NOT NULL
+        RETURNING
+            organization_id,
+            user_id,
+            role,
+            OLD.user_id IS NULL AS created;
+        """
+        stmt = insert(OrganizationMembership).values(
+            organization_id=organization_id,
+            user_id=target_user_id,
+            role=role
+        )
+
+        stmt = stmt.on_conflict_do_update(
+            index_elements=[
+                OrganizationMembership.organization_id,
+                OrganizationMembership.user_id
+            ],
+            set_={
+                "role": stmt.excluded.role,
+                "removed_at": None
+            },
+            where=OrganizationMembership.removed_at.is_not(None)
+        ).returning(
+            OrganizationMembership.organization_id,
+            OrganizationMembership.user_id,
+            OrganizationMembership.role,
+            literal_column("OLD.user_id").is_(None).label("created")
+        )
+
+        result = await self.session.execute(stmt)
+
+        return result.mappings().one_or_none()
