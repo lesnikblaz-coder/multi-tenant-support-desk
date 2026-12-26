@@ -28,3 +28,8 @@ class OrganizationMemberResponse(BaseModel):
     user_id: UUID
     email: EmailStr
     role: UserRole
+
+
+class OrganizationMemberRequest(BaseModel):
+    user_id: UUID
+    role: UserRole
