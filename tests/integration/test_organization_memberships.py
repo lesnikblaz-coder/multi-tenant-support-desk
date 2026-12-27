@@ -268,7 +268,7 @@ async def test_membership_removal_rejects_non_admin_requester(
     )
 
     assert response.status_code == 403
-    assert response.json() == {"detail": "Not authorized"}
+    assert response.json() == {"detail": "Not authorized."}
 
     assert await _get_membership_states(test_session_factory) == {
         (organization.id, requester.id): (role, None),
@@ -306,7 +306,7 @@ async def test_membership_removal_checks_requester_role_before_target_membership
     )
 
     assert response.status_code == 403
-    assert response.json() == {"detail": "Not authorized"}
+    assert response.json() == {"detail": "Not authorized."}
 
     assert await _get_membership_states(test_session_factory) == {
         (organization.id, requester.id): (role, None),
