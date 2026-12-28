@@ -19,7 +19,8 @@ class OrganizationMembershipRepository:
             *,
             user_id: UUID,
             organization_id: UUID,
-            for_update: bool = False
+            for_update: bool = False,
+            repopulate: bool = False
     ) -> OrganizationMembership | None:
         stmt = (
             select(OrganizationMembership)
@@ -30,8 +31,14 @@ class OrganizationMembershipRepository:
             )
         )
 
+        # Include row lock
         if for_update:
             stmt = stmt.with_for_update()
+
+        # Repopulate an already loaded ORM object
+        # User after performing 2 calls (revalidation) within the same session
+        if repopulate:
+            stmt = stmt.execution_options(populate_existing=True)
 
         result = await self.session.execute(stmt)
 
