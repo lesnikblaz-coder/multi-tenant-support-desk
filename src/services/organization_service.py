@@ -1,7 +1,7 @@
 from uuid import UUID
 from sqlalchemy.ext.asyncio import async_sessionmaker, AsyncSession
 
-from src.schemas.organization import OrganizationResponse, OrganizationMemberResponse
+from src.schemas.organization import OrganizationResponse, OrganizationMemberResponse, OrganizationMemberRequest
 from src.db.models.organization import Organization
 from src.db.models.organization_membership import OrganizationMembership
 from src.repositories.user_repository import UserRepository
@@ -12,7 +12,9 @@ from src.exceptions.custom import (
     OrganizationNotFoundError,
     InvalidAccessTokenError,
     LastActiveAdminError,
-    NotAuthorizedError
+    NotAuthorizedError,
+    UserNotFoundError,
+    MembershipAlreadyExistsError
 )
 from src.core.authorization import OrganizationAuthorization
 
@@ -179,3 +181,74 @@ class OrganizationService:
             )
             for m in members
         ]
+
+    async def create_membership(
+            self,
+            *,
+            user_id: UUID,
+            organization_id: UUID,
+            request: OrganizationMemberRequest
+    ) -> tuple[OrganizationMemberResponse, bool]:
+        requester_id = user_id
+        target_id = request.user_id
+
+        async with self.session_factory.begin() as session:
+            auth = OrganizationAuthorization(session)
+            org_repo = OrganizationRepository(session)
+            user_repo = UserRepository(session)
+            org_m_repo = OrganizationMembershipRepository(session)
+
+            organization = await org_repo.get_by_id_for_key_share(organization_id)
+
+            if organization is None:
+                raise OrganizationNotFoundError()
+
+            # Prevent unauthorized callers from unnecessarily locking arbitrary target accounts
+            await auth.require_admin(
+                user_id=requester_id,
+                organization_id=organization_id
+            )
+
+            # Acquire user locks in order to prevent circular database deadlocks
+            users = await user_repo.get_by_ids_for_update(
+                [requester_id, target_id]
+            )
+
+            users_by_id = {user.id: user for user in users}
+
+            requester = users_by_id.get(requester_id)
+            target = users_by_id.get(target_id)
+
+            # Validate requesting account's active state
+            if requester is None or not requester.is_active:
+                raise InvalidAccessTokenError()
+
+            # Lock and revalidate the requester's active ADMIN membership
+            await auth.require_admin(
+                user_id=requester_id,
+                organization_id=organization_id,
+                for_update=True,
+                repopulate=True
+            )
+
+            # Validate the target account's existence and active state
+            if target is None or not target.is_active:
+                raise UserNotFoundError()
+
+            new_membership = await org_m_repo.add_or_restore_membership(
+                organization_id=organization_id,
+                target_user_id=target_id,
+                role=request.role
+            )
+
+            if new_membership is None:
+                raise MembershipAlreadyExistsError()
+
+        return (
+            OrganizationMemberResponse(
+                user_id=new_membership["id"],
+                email=target.email,
+                role=new_membership["role"]
+            ),
+            new_membership["created"]
+        )
