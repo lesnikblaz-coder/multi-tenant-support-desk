@@ -246,7 +246,7 @@ class OrganizationService:
 
         return (
             OrganizationMemberResponse(
-                user_id=new_membership["id"],
+                user_id=new_membership["user_id"],
                 email=target.email,
                 role=new_membership["role"]
             ),
