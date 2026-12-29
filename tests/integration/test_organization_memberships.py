@@ -665,6 +665,7 @@ async def test_deactivated_admin_does_not_permit_last_active_admin_removal(
         assert db_other_admin is not None
         assert db_other_admin.is_active is False
 
+
 async def test_admin_with_removed_membership_does_not_permit_last_active_admin_removal(
         client,
         test_session_factory,
@@ -776,3 +777,158 @@ async def test_ensure_remaining_admin_count_is_correctly_isolated_per_organizati
         (other_organization.id, other_org_admin_1.id): (UserRole.ADMIN, None),
         (other_organization.id, other_org_admin_2.id): (UserRole.ADMIN, None),
     }
+
+
+async def test_admin_successfully_creates_membership(
+        client,
+        test_session_factory,
+        db_saved_user_hashed_pw,
+        user_factory,
+        organization_factory
+) -> None:
+    admin, _ = db_saved_user_hashed_pw
+    user_no_membership = user_factory("user")
+    organization = organization_factory("Organization")
+
+    async with test_session_factory.begin() as s:
+        s.add_all([
+            OrganizationMembership(user_id=admin.id, organization=organization, role=UserRole.ADMIN),
+            user_no_membership
+        ])
+
+    response = await client.post(
+        url=f"{ORGANIZATIONS_V1_PREFIX}/{organization.id}/members",
+        headers=_get_access(admin.id),
+        json={
+            "user_id": str(user_no_membership.id),
+            "role": UserRole.MEMBER
+        }
+    )
+
+    assert response.status_code == 201
+
+    data = response.json()
+
+    assert data["user_id"] == str(user_no_membership.id)
+    assert data["email"] == user_no_membership.email
+    assert data["role"] == UserRole.MEMBER
+    assert data["created"] is True
+
+    async with test_session_factory() as s:
+        admin_membership = await s.get(OrganizationMembership, (organization.id, admin.id))
+        new_membership = await s.get(OrganizationMembership, (organization.id, user_no_membership.id))
+
+        assert admin_membership is not None
+        assert new_membership is not None
+
+        assert admin_membership.organization_id == new_membership.organization_id
+        assert admin_membership.role == UserRole.ADMIN
+        assert new_membership.role == UserRole.MEMBER
+
+        assert admin_membership.removed_at is None
+        assert new_membership.removed_at is None
+
+
+async def test_removed_membership_successfully_restored_by_admin(
+        client,
+        test_session_factory,
+        db_saved_user_hashed_pw,
+        user_factory,
+        organization_factory
+) -> None:
+    requester, _ = db_saved_user_hashed_pw
+    target = user_factory("target")
+    organization = organization_factory("Organization")
+    removed_at = datetime(2025, 1, 1, tzinfo=timezone.utc)
+
+    async with test_session_factory.begin() as s:
+        s.add_all([
+            OrganizationMembership(user_id=requester.id, organization=organization, role=UserRole.ADMIN),
+            OrganizationMembership(
+                user=target,
+                organization=organization,
+                role=UserRole.MEMBER,
+                removed_at=removed_at
+            )
+        ])
+
+    async with test_session_factory() as s:
+        removed_user = await s.get(OrganizationMembership, (organization.id, target.id))
+        assert removed_user is not None
+        assert removed_user.removed_at == removed_at
+        assert removed_user.role == UserRole.MEMBER
+
+    response = await client.post(
+        url=f"{ORGANIZATIONS_V1_PREFIX}/{organization.id}/members",
+        headers=_get_access(requester.id),
+        json={
+            "user_id": str(target.id),
+            "role": UserRole.ADMIN
+        }
+    )
+
+    assert response.status_code == 200
+
+    data = response.json()
+
+    assert data["user_id"] == str(target.id)
+    assert data["email"] == target.email
+    assert data["role"] == UserRole.ADMIN
+    assert data["created"] is False
+
+    async with test_session_factory() as s:
+        requester_membership = await s.get(OrganizationMembership, (organization.id, requester.id))
+        restored_membership = await s.get(OrganizationMembership, (organization.id, target.id))
+
+        assert requester_membership is not None
+        assert restored_membership is not None
+
+        assert requester_membership.organization_id == restored_membership.organization_id
+        assert requester_membership.role == restored_membership.role == UserRole.ADMIN
+
+        assert requester_membership.removed_at is None
+        assert restored_membership.removed_at is None
+
+
+async def test_reject_addition_of_existing_membership(
+        client,
+        test_session_factory,
+        db_saved_user_hashed_pw,
+        user_factory,
+        organization_factory
+) -> None:
+    requester, _ = db_saved_user_hashed_pw
+    target = user_factory("target")
+    organization = organization_factory("Organization")
+
+    async with test_session_factory.begin() as s:
+        s.add_all([
+            OrganizationMembership(user_id=requester.id, organization=organization, role=UserRole.ADMIN),
+            OrganizationMembership(user=target, organization=organization, role=UserRole.MEMBER)
+        ])
+
+    response = await client.post(
+        url=f"{ORGANIZATIONS_V1_PREFIX}/{organization.id}/members",
+        headers=_get_access(requester.id),
+        json={
+            "user_id": str(target.id),
+            "role": UserRole.ADMIN
+        }
+    )
+
+    assert response.status_code == 409
+    assert response.json() == {'detail': 'Membership already exists.'}
+
+    async with test_session_factory() as s:
+        requester_membership = await s.get(OrganizationMembership, (organization.id, requester.id))
+        existing_membership = await s.get(OrganizationMembership, (organization.id, target.id))
+
+        assert requester_membership is not None
+        assert existing_membership is not None
+
+        assert requester_membership.organization_id == existing_membership.organization_id
+        assert requester_membership.role == UserRole.ADMIN
+        assert existing_membership.role == UserRole.MEMBER
+
+        assert requester_membership.removed_at is None
+        assert existing_membership.removed_at is None
