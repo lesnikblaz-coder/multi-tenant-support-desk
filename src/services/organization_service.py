@@ -1,7 +1,7 @@
 from uuid import UUID
 from sqlalchemy.ext.asyncio import async_sessionmaker, AsyncSession
 
-from src.schemas.organization import OrganizationResponse, OrganizationMemberResponse, OrganizationMemberRequest
+from src.schemas.organization import OrganizationResponse, OrganizationMemberResponse, MembershipResult
 from src.db.models.organization import Organization
 from src.db.models.organization_membership import OrganizationMembership
 from src.repositories.user_repository import UserRepository
@@ -185,12 +185,30 @@ class OrganizationService:
     async def create_membership(
             self,
             *,
-            user_id: UUID,
+            requester_id: UUID,
             organization_id: UUID,
-            request: OrganizationMemberRequest
-    ) -> tuple[OrganizationMemberResponse, bool]:
-        requester_id = user_id
-        target_id = request.user_id
+            target_user_id: UUID,
+            role: UserRole,
+    ) -> MembershipResult:
+        """Create or restore an organization membership.
+
+            Require the requester to be an active administrator of
+            the organization.
+
+            Args:
+                requester_id: User performing the operation.
+                organization_id: Organization receiving the member.
+                target_user_id: User being added.
+                role: Role assigned to the membership.
+
+            Returns:
+                The membership and whether it was newly created.
+
+            Raises:
+                OrganizationNotFoundError: If the organization is inaccessible.
+                PermissionDeniedError: If the requester lacks permission.
+                MembershipAlreadyExistsError: If the membership is active.
+        """
 
         async with self.session_factory.begin() as session:
             auth = OrganizationAuthorization(session)
@@ -211,13 +229,13 @@ class OrganizationService:
 
             # Acquire user locks in order to prevent circular database deadlocks
             users = await user_repo.get_by_ids_for_update(
-                [requester_id, target_id]
+                [requester_id, target_user_id]
             )
 
             users_by_id = {user.id: user for user in users}
 
             requester = users_by_id.get(requester_id)
-            target = users_by_id.get(target_id)
+            target = users_by_id.get(target_user_id)
 
             # Validate requesting account's active state
             if requester is None or not requester.is_active:
@@ -237,18 +255,16 @@ class OrganizationService:
 
             new_membership = await org_m_repo.add_or_restore_membership(
                 organization_id=organization_id,
-                target_user_id=target_id,
-                role=request.role
+                target_user_id=target_user_id,
+                role=role
             )
 
             if new_membership is None:
                 raise MembershipAlreadyExistsError()
 
-        return (
-            OrganizationMemberResponse(
-                user_id=new_membership["user_id"],
-                email=target.email,
-                role=new_membership["role"]
-            ),
-            new_membership["created"]
+        return MembershipResult(
+            user_id=new_membership["user_id"],
+            email=target.email,
+            role=new_membership["role"],
+            created=new_membership["created"]
         )

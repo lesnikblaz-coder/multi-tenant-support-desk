@@ -33,3 +33,6 @@ class OrganizationMemberResponse(BaseModel):
 class OrganizationMemberRequest(BaseModel):
     user_id: UUID
     role: UserRole
+
+class MembershipResult(OrganizationMemberResponse):
+    created: bool

@@ -5,7 +5,8 @@ from src.schemas.organization import (
     OrganizationResponse,
     OrganizationCreateRequest,
     OrganizationMemberResponse,
-    OrganizationMemberRequest
+    OrganizationMemberRequest,
+    MembershipResult,
 )
 from src.api.dependencies import OrganizationServiceDep, CurrentUserDep
 
@@ -63,7 +64,7 @@ async def get_by_id(
 
 @v1organization.post(
     "/{organization_id}/members",
-    response_model=OrganizationMemberResponse
+    response_model=MembershipResult
 )
 async def create_membership(
         organization_id: UUID,
@@ -71,14 +72,15 @@ async def create_membership(
         service: OrganizationServiceDep,
         user: CurrentUserDep,
         response: Response
-) -> OrganizationMemberResponse:
-    response_data, created = await service.create_membership(
-        user_id=user.id,
+) -> MembershipResult:
+    response_data = await service.create_membership(
+        requester_id=user.id,
         organization_id=organization_id,
-        request=request
+        target_user_id=request.user_id,
+        role=request.role
     )
 
-    if created:
+    if response_data.created:
         response.status_code = status.HTTP_201_CREATED
     else:
         response.status_code = status.HTTP_200_OK
