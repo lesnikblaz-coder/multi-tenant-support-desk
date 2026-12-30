@@ -779,7 +779,452 @@ async def test_ensure_remaining_admin_count_is_correctly_isolated_per_organizati
     }
 
 
-async def test_admin_successfully_creates_membership(
+@pytest.mark.parametrize("headers", [
+    pytest.param({}, id="missing-token"),
+    pytest.param({"Authorization": "Bearer invalid-token"}, id="invalid-token"),
+])
+async def test_membership_creation_rejects_unauthenticated_request(
+        client,
+        test_session_factory,
+        db_saved_user_hashed_pw,
+        user_factory,
+        organization_factory,
+        headers: dict[str, str]
+) -> None:
+    admin, _ = db_saved_user_hashed_pw
+    target = user_factory("target")
+    organization = organization_factory("Organization")
+
+    async with test_session_factory.begin() as s:
+        s.add_all([
+            OrganizationMembership(user_id=admin.id, organization=organization, role=UserRole.ADMIN),
+            target
+        ])
+
+    response = await client.post(
+        url=f"{ORGANIZATIONS_V1_PREFIX}/{organization.id}/members",
+        headers=headers,
+        json={"user_id": str(target.id), "role": UserRole.MEMBER}
+    )
+
+    assert response.status_code == 401
+    assert response.headers["www-authenticate"] == "Bearer"
+    assert response.json() == {"detail": "Invalid access token."}
+    assert await _get_membership_states(test_session_factory) == {
+        (organization.id, admin.id): (UserRole.ADMIN, None)
+    }
+
+
+async def test_membership_creation_rejects_deactivated_admin(
+        client,
+        test_session_factory,
+        db_saved_user_hashed_pw,
+        user_factory,
+        organization_factory
+) -> None:
+    requester, _ = db_saved_user_hashed_pw
+    other_admin = user_factory("other_admin")
+    target = user_factory("target")
+    organization = organization_factory("Organization")
+    removed_at = datetime(2025, 1, 1, tzinfo=timezone.utc)
+    headers = _get_access(requester.id)
+
+    async with test_session_factory.begin() as s:
+        db_requester = await s.get(User, requester.id)
+        assert db_requester is not None
+        assert db_requester.is_active is True
+        db_requester.is_active = False
+        s.add_all([
+            OrganizationMembership(user_id=requester.id, organization=organization, role=UserRole.ADMIN),
+            OrganizationMembership(user=other_admin, organization=organization, role=UserRole.ADMIN),
+            OrganizationMembership(
+                user=target,
+                organization=organization,
+                role=UserRole.MEMBER,
+                removed_at=removed_at
+            )
+        ])
+
+    response = await client.post(
+        url=f"{ORGANIZATIONS_V1_PREFIX}/{organization.id}/members",
+        headers=headers,
+        json={"user_id": str(target.id), "role": UserRole.AGENT}
+    )
+
+    assert response.status_code == 401
+    assert response.headers["www-authenticate"] == "Bearer"
+    assert response.json() == {"detail": "Invalid access token."}
+    assert await _get_membership_states(test_session_factory) == {
+        (organization.id, requester.id): (UserRole.ADMIN, None),
+        (organization.id, other_admin.id): (UserRole.ADMIN, None),
+        (organization.id, target.id): (UserRole.MEMBER, removed_at)
+    }
+
+
+async def test_membership_creation_for_nonexistent_organization_returns_404(
+        client,
+        test_session_factory,
+        db_saved_user_hashed_pw,
+        user_factory,
+        organization_factory
+) -> None:
+    admin, _ = db_saved_user_hashed_pw
+    target = user_factory("target")
+    organization = organization_factory("Organization")
+    missing_organization_id = uuid4()
+
+    async with test_session_factory.begin() as s:
+        s.add_all([
+            OrganizationMembership(user_id=admin.id, organization=organization, role=UserRole.ADMIN),
+            target
+        ])
+
+    response = await client.post(
+        url=f"{ORGANIZATIONS_V1_PREFIX}/{missing_organization_id}/members",
+        headers=_get_access(admin.id),
+        json={"user_id": str(target.id), "role": UserRole.MEMBER}
+    )
+
+    assert response.status_code == 404
+    assert response.json() == {"detail": "Organization not found."}
+    assert "www-authenticate" not in response.headers
+    assert await _get_membership_states(test_session_factory) == {
+        (organization.id, admin.id): (UserRole.ADMIN, None)
+    }
+
+
+async def test_membership_creation_requires_requester_membership_in_organization(
+        client,
+        test_session_factory,
+        db_saved_user_hashed_pw,
+        user_factory,
+        organization_factory
+) -> None:
+    requester, _ = db_saved_user_hashed_pw
+    admin = user_factory("admin")
+    target = user_factory("target")
+    organization = organization_factory("Organization")
+
+    async with test_session_factory.begin() as s:
+        s.add_all([
+            OrganizationMembership(user=admin, organization=organization, role=UserRole.ADMIN),
+            target
+        ])
+
+    response = await client.post(
+        url=f"{ORGANIZATIONS_V1_PREFIX}/{organization.id}/members",
+        headers=_get_access(requester.id),
+        json={"user_id": str(target.id), "role": UserRole.MEMBER}
+    )
+
+    assert response.status_code == 404
+    assert response.json() == {"detail": "Organization not found."}
+    assert "www-authenticate" not in response.headers
+    assert await _get_membership_states(test_session_factory) == {
+        (organization.id, admin.id): (UserRole.ADMIN, None)
+    }
+
+
+async def test_membership_creation_rejects_former_admin(
+        client,
+        test_session_factory,
+        db_saved_user_hashed_pw,
+        user_factory,
+        organization_factory
+) -> None:
+    requester, _ = db_saved_user_hashed_pw
+    admin = user_factory("admin")
+    target = user_factory("target")
+    organization = organization_factory("Organization")
+    removed_at = datetime(2025, 1, 1, tzinfo=timezone.utc)
+
+    async with test_session_factory.begin() as s:
+        s.add_all([
+            OrganizationMembership(
+                user_id=requester.id,
+                organization=organization,
+                role=UserRole.ADMIN,
+                removed_at=removed_at
+            ),
+            OrganizationMembership(user=admin, organization=organization, role=UserRole.ADMIN),
+            target
+        ])
+
+    response = await client.post(
+        url=f"{ORGANIZATIONS_V1_PREFIX}/{organization.id}/members",
+        headers=_get_access(requester.id),
+        json={"user_id": str(target.id), "role": UserRole.MEMBER}
+    )
+
+    assert response.status_code == 404
+    assert response.json() == {"detail": "Organization not found."}
+    assert "www-authenticate" not in response.headers
+    assert await _get_membership_states(test_session_factory) == {
+        (organization.id, requester.id): (UserRole.ADMIN, removed_at),
+        (organization.id, admin.id): (UserRole.ADMIN, None)
+    }
+
+
+@pytest.mark.parametrize("role", [UserRole.MEMBER, UserRole.AGENT])
+async def test_membership_creation_rejects_non_admin_requester(
+        client,
+        test_session_factory,
+        db_saved_user_hashed_pw,
+        user_factory,
+        organization_factory,
+        role: UserRole
+) -> None:
+    requester, _ = db_saved_user_hashed_pw
+    admin = user_factory("admin")
+    target = user_factory("target")
+    organization = organization_factory("Organization")
+
+    async with test_session_factory.begin() as s:
+        s.add_all([
+            OrganizationMembership(user_id=requester.id, organization=organization, role=role),
+            OrganizationMembership(user=admin, organization=organization, role=UserRole.ADMIN),
+            target
+        ])
+
+    response = await client.post(
+        url=f"{ORGANIZATIONS_V1_PREFIX}/{organization.id}/members",
+        headers=_get_access(requester.id),
+        json={"user_id": str(target.id), "role": UserRole.MEMBER}
+    )
+
+    assert response.status_code == 403
+    assert response.json() == {"detail": "Not authorized."}
+    assert "www-authenticate" not in response.headers
+    assert await _get_membership_states(test_session_factory) == {
+        (organization.id, requester.id): (role, None),
+        (organization.id, admin.id): (UserRole.ADMIN, None)
+    }
+
+
+@pytest.mark.parametrize("role", [UserRole.MEMBER, UserRole.AGENT])
+async def test_membership_creation_checks_requester_role_before_target_account(
+        client,
+        test_session_factory,
+        db_saved_user_hashed_pw,
+        user_factory,
+        organization_factory,
+        role: UserRole
+) -> None:
+    requester, _ = db_saved_user_hashed_pw
+    admin = user_factory("admin")
+    organization = organization_factory("Organization")
+    missing_target_id = uuid4()
+
+    async with test_session_factory.begin() as s:
+        s.add_all([
+            OrganizationMembership(user_id=requester.id, organization=organization, role=role),
+            OrganizationMembership(user=admin, organization=organization, role=UserRole.ADMIN)
+        ])
+
+    response = await client.post(
+        url=f"{ORGANIZATIONS_V1_PREFIX}/{organization.id}/members",
+        headers=_get_access(requester.id),
+        json={"user_id": str(missing_target_id), "role": UserRole.MEMBER}
+    )
+
+    assert response.status_code == 403
+    assert response.json() == {"detail": "Not authorized."}
+    assert "www-authenticate" not in response.headers
+    assert await _get_membership_states(test_session_factory) == {
+        (organization.id, requester.id): (role, None),
+        (organization.id, admin.id): (UserRole.ADMIN, None)
+    }
+
+
+async def test_membership_creation_returns_identical_404s_for_unavailable_targets(
+        client,
+        test_session_factory,
+        db_saved_user_hashed_pw,
+        user_factory,
+        organization_factory
+) -> None:
+    admin, _ = db_saved_user_hashed_pw
+    target = user_factory("target")
+    target.is_active = False
+    organization = organization_factory("Organization")
+    missing_target_id = uuid4()
+    removed_at = datetime(2025, 1, 1, tzinfo=timezone.utc)
+
+    async with test_session_factory.begin() as s:
+        s.add_all([
+            OrganizationMembership(user_id=admin.id, organization=organization, role=UserRole.ADMIN),
+            OrganizationMembership(
+                user=target,
+                organization=organization,
+                role=UserRole.MEMBER,
+                removed_at=removed_at
+            )
+        ])
+
+    url = f"{ORGANIZATIONS_V1_PREFIX}/{organization.id}/members"
+    headers = _get_access(admin.id)
+    expected_memberships = {
+        (organization.id, admin.id): (UserRole.ADMIN, None),
+        (organization.id, target.id): (UserRole.MEMBER, removed_at)
+    }
+
+    missing_target = await client.post(
+        url=url,
+        headers=headers,
+        json={"user_id": str(missing_target_id), "role": UserRole.AGENT}
+    )
+    assert missing_target.status_code == 404
+    assert missing_target.json() == {"detail": "User not found."}
+    assert "www-authenticate" not in missing_target.headers
+    assert await _get_membership_states(test_session_factory) == expected_memberships
+
+    deactivated_target = await client.post(
+        url=url,
+        headers=headers,
+        json={"user_id": str(target.id), "role": UserRole.AGENT}
+    )
+    assert deactivated_target.status_code == missing_target.status_code
+    assert deactivated_target.json() == missing_target.json()
+    assert "www-authenticate" not in deactivated_target.headers
+    assert await _get_membership_states(test_session_factory) == expected_memberships
+
+
+@pytest.mark.parametrize(("requester_role", "status_code", "detail"), [
+    pytest.param(UserRole.MEMBER, 403, "Not authorized.", id="member"),
+    pytest.param(UserRole.AGENT, 403, "Not authorized.", id="agent"),
+    pytest.param(None, 404, "Organization not found.", id="no-membership"),
+])
+async def test_membership_creation_requires_admin_in_requested_organization(
+        client,
+        test_session_factory,
+        db_saved_user_hashed_pw,
+        user_factory,
+        organization_factory,
+        requester_role: UserRole | None,
+        status_code: int,
+        detail: str
+) -> None:
+    requester, _ = db_saved_user_hashed_pw
+    admin = user_factory("admin")
+    target = user_factory("target")
+    own_organization = organization_factory("Own Organization")
+    organization = organization_factory("Requested Organization")
+    removed_at = datetime(2025, 1, 1, tzinfo=timezone.utc)
+
+    async with test_session_factory.begin() as s:
+        s.add_all([
+            OrganizationMembership(user_id=requester.id, organization=own_organization, role=UserRole.ADMIN),
+            OrganizationMembership(user=target, organization=own_organization, role=UserRole.AGENT),
+            OrganizationMembership(user=admin, organization=organization, role=UserRole.ADMIN),
+            OrganizationMembership(
+                user=target,
+                organization=organization,
+                role=UserRole.MEMBER,
+                removed_at=removed_at
+            )
+        ])
+        if requester_role is not None:
+            s.add(OrganizationMembership(user_id=requester.id, organization=organization, role=requester_role))
+
+    response = await client.post(
+        url=f"{ORGANIZATIONS_V1_PREFIX}/{organization.id}/members",
+        headers=_get_access(requester.id),
+        json={"user_id": str(target.id), "role": UserRole.ADMIN}
+    )
+
+    assert response.status_code == status_code
+    assert response.json() == {"detail": detail}
+    assert "www-authenticate" not in response.headers
+    expected_memberships = {
+        (own_organization.id, requester.id): (UserRole.ADMIN, None),
+        (own_organization.id, target.id): (UserRole.AGENT, None),
+        (organization.id, admin.id): (UserRole.ADMIN, None),
+        (organization.id, target.id): (UserRole.MEMBER, removed_at)
+    }
+    if requester_role is not None:
+        expected_memberships[(organization.id, requester.id)] = (requester_role, None)
+    assert await _get_membership_states(test_session_factory) == expected_memberships
+
+
+@pytest.mark.parametrize("role", [UserRole.MEMBER, UserRole.AGENT])
+async def test_membership_creation_rejects_admin_adding_themselves_with_different_role(
+        client,
+        test_session_factory,
+        db_saved_user_hashed_pw,
+        organization_factory,
+        role: UserRole
+) -> None:
+    admin, _ = db_saved_user_hashed_pw
+    organization = organization_factory("Organization")
+
+    async with test_session_factory.begin() as s:
+        s.add(OrganizationMembership(user_id=admin.id, organization=organization, role=UserRole.ADMIN))
+
+    response = await client.post(
+        url=f"{ORGANIZATIONS_V1_PREFIX}/{organization.id}/members",
+        headers=_get_access(admin.id),
+        json={"user_id": str(admin.id), "role": role}
+    )
+
+    assert response.status_code == 409
+    assert response.json() == {"detail": "Membership already exists."}
+    assert "www-authenticate" not in response.headers
+    assert await _get_membership_states(test_session_factory) == {
+        (organization.id, admin.id): (UserRole.ADMIN, None)
+    }
+
+
+@pytest.mark.parametrize(("field", "invalid_value", "error_type"), [
+    pytest.param("user_id", None, "missing", id="missing-user-id"),
+    pytest.param("role", None, "missing", id="missing-role"),
+    pytest.param("user_id", "not-a-uuid", "uuid_parsing", id="malformed-user-id"),
+    pytest.param("role", "OWNER", "enum", id="unknown-role"),
+    pytest.param("role", "member", "enum", id="lowercase-role"),
+])
+async def test_membership_creation_rejects_invalid_request_body(
+        client,
+        test_session_factory,
+        db_saved_user_hashed_pw,
+        user_factory,
+        organization_factory,
+        field: str,
+        invalid_value: str | None,
+        error_type: str
+) -> None:
+    admin, _ = db_saved_user_hashed_pw
+    target = user_factory("target")
+    organization = organization_factory("Organization")
+
+    async with test_session_factory.begin() as s:
+        s.add_all([
+            OrganizationMembership(user_id=admin.id, organization=organization, role=UserRole.ADMIN),
+            target
+        ])
+
+    payload = {"user_id": str(target.id), "role": UserRole.MEMBER}
+    if invalid_value is None:
+        del payload[field]
+    else:
+        payload[field] = invalid_value
+
+    response = await client.post(
+        url=f"{ORGANIZATIONS_V1_PREFIX}/{organization.id}/members",
+        headers=_get_access(admin.id),
+        json=payload
+    )
+
+    assert response.status_code == 422
+    assert "www-authenticate" not in response.headers
+    errors = response.json()["detail"]
+    assert [(error["loc"], error["type"]) for error in errors] == [
+        (["body", field], error_type)
+    ]
+    assert await _get_membership_states(test_session_factory) == {
+        (organization.id, admin.id): (UserRole.ADMIN, None)
+    }
+
+
+async def test_admin_successfully_creates_membership_for_user_without_active_memberships_elsewhere(
         client,
         test_session_factory,
         db_saved_user_hashed_pw,
@@ -814,19 +1259,52 @@ async def test_admin_successfully_creates_membership(
     assert data["role"] == UserRole.MEMBER
     assert data["created"] is True
 
-    async with test_session_factory() as s:
-        admin_membership = await s.get(OrganizationMembership, (organization.id, admin.id))
-        new_membership = await s.get(OrganizationMembership, (organization.id, user_no_membership.id))
+    assert await _get_membership_states(test_session_factory) == {
+        (organization.id, admin.id): (UserRole.ADMIN, None),
+        (organization.id, user_no_membership.id): (UserRole.MEMBER, None)
+    }
 
-        assert admin_membership is not None
-        assert new_membership is not None
+async def test_admin_successfully_creates_membership_for_user_with_an_active_membership_elsewhere(
+        client,
+        test_session_factory,
+        db_saved_user_hashed_pw,
+        user_factory,
+        organization_factory
+) -> None:
+    admin, _ = db_saved_user_hashed_pw
+    user_membership_elsewhere = user_factory("user")
+    organization = organization_factory("Organization")
+    organization_b = organization_factory("Organization B")
 
-        assert admin_membership.organization_id == new_membership.organization_id
-        assert admin_membership.role == UserRole.ADMIN
-        assert new_membership.role == UserRole.MEMBER
+    async with test_session_factory.begin() as s:
+        s.add_all([
+            OrganizationMembership(user_id=admin.id, organization=organization, role=UserRole.ADMIN),
+            OrganizationMembership(user=user_membership_elsewhere, organization=organization_b, role=UserRole.AGENT)
+        ])
 
-        assert admin_membership.removed_at is None
-        assert new_membership.removed_at is None
+    response = await client.post(
+        url=f"{ORGANIZATIONS_V1_PREFIX}/{organization.id}/members",
+        headers=_get_access(admin.id),
+        json={
+            "user_id": str(user_membership_elsewhere.id),
+            "role": UserRole.MEMBER
+        }
+    )
+
+    assert response.status_code == 201
+
+    data = response.json()
+
+    assert data["user_id"] == str(user_membership_elsewhere.id)
+    assert data["email"] == user_membership_elsewhere.email
+    assert data["role"] == UserRole.MEMBER
+    assert data["created"] is True
+
+    assert await _get_membership_states(test_session_factory) == {
+        (organization.id, admin.id): (UserRole.ADMIN, None),
+        (organization.id, user_membership_elsewhere.id): (UserRole.MEMBER, None),
+        (organization_b.id, user_membership_elsewhere.id): (UserRole.AGENT, None)
+    }
 
 
 async def test_removed_membership_successfully_restored_by_admin(
@@ -876,18 +1354,10 @@ async def test_removed_membership_successfully_restored_by_admin(
     assert data["role"] == UserRole.ADMIN
     assert data["created"] is False
 
-    async with test_session_factory() as s:
-        requester_membership = await s.get(OrganizationMembership, (organization.id, requester.id))
-        restored_membership = await s.get(OrganizationMembership, (organization.id, target.id))
-
-        assert requester_membership is not None
-        assert restored_membership is not None
-
-        assert requester_membership.organization_id == restored_membership.organization_id
-        assert requester_membership.role == restored_membership.role == UserRole.ADMIN
-
-        assert requester_membership.removed_at is None
-        assert restored_membership.removed_at is None
+    assert await _get_membership_states(test_session_factory) == {
+        (organization.id, requester.id): (UserRole.ADMIN, None),
+        (organization.id, target.id): (UserRole.ADMIN, None),
+    }
 
 
 async def test_reject_addition_of_existing_membership(
@@ -919,16 +1389,7 @@ async def test_reject_addition_of_existing_membership(
     assert response.status_code == 409
     assert response.json() == {'detail': 'Membership already exists.'}
 
-    async with test_session_factory() as s:
-        requester_membership = await s.get(OrganizationMembership, (organization.id, requester.id))
-        existing_membership = await s.get(OrganizationMembership, (organization.id, target.id))
-
-        assert requester_membership is not None
-        assert existing_membership is not None
-
-        assert requester_membership.organization_id == existing_membership.organization_id
-        assert requester_membership.role == UserRole.ADMIN
-        assert existing_membership.role == UserRole.MEMBER
-
-        assert requester_membership.removed_at is None
-        assert existing_membership.removed_at is None
+    assert await _get_membership_states(test_session_factory) == {
+        (organization.id, requester.id): (UserRole.ADMIN, None),
+        (organization.id, target.id): (UserRole.MEMBER, None),
+    }
