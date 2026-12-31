@@ -268,3 +268,93 @@ class OrganizationService:
             role=new_membership["role"],
             created=new_membership["created"]
         )
+
+    async def update_membership_role(
+            self,
+            *,
+            requester_id: UUID,
+            organization_id: UUID,
+            target_user_id: UUID,
+            new_role: UserRole
+    ) -> OrganizationMemberResponse:
+        """Update a membership role of target account
+
+        Require the requester to be an active administrator of
+        the organization.
+        """
+        async with self.session_factory.begin() as session:
+            org_repo = OrganizationRepository(session)
+            auth = OrganizationAuthorization(session)
+            user_repo = UserRepository(session)
+            org_m_repo = OrganizationMembershipRepository(session)
+
+            # Acquire a strong lock to prevent concurrent request
+            # invalidating the '1 active admin' invariant
+            organization = await org_repo.get_by_id_for_update(organization_id)
+
+            if organization is None:
+                raise OrganizationNotFoundError()
+
+            # Reject unauthorized callers before acquiring user and membership locks
+            await auth.require_admin(
+                user_id=requester_id,
+                organization_id=organization_id
+            )
+
+            # Deadlock prevention with lock acquired in order
+            users = await user_repo.get_by_ids_for_update(
+                [requester_id, target_user_id]
+            )
+
+            users_by_id = {user.id: user for user in users}
+
+            requester = users_by_id.get(requester_id)
+            target = users_by_id.get(target_user_id)
+
+            # Validate requesting account's active state
+            if requester is None or not requester.is_active:
+                raise InvalidAccessTokenError()
+
+            # Revalidate requester and acquire a lock
+            await auth.require_admin(
+                user_id=requester_id,
+                organization_id=organization_id,
+                for_update=True,
+                repopulate=True
+            )
+
+            # Validate the target account's existence and active state
+            if target is None or not target.is_active:
+                raise UserNotFoundError()
+
+            target_membership = await auth.require_membership(
+                user_id=target_user_id,
+                organization_id=organization_id,
+                for_update=True
+            )
+
+            # '1 active admin' invariant check if the target is admin
+            if (
+                    target_membership.role == UserRole.ADMIN
+                    and new_role != UserRole.ADMIN
+            ):
+                remaining_admin_count = await org_m_repo.count_remaining_active_admins(
+                    organization_id=organization_id,
+                    remove_user_id=target_user_id
+                )
+
+                if remaining_admin_count == 0:
+                    raise LastActiveAdminError()
+
+            if target_membership.role != new_role:
+                await org_m_repo.update_membership_role(
+                    target_user_id=target_user_id,
+                    organization_id=organization_id,
+                    new_role=new_role
+                )
+
+            return OrganizationMemberResponse(
+                user_id=target.id,
+                email=target.email,
+                role=new_role
+            )
