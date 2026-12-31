@@ -36,3 +36,7 @@ class OrganizationMemberRequest(BaseModel):
 
 class MembershipResult(OrganizationMemberResponse):
     created: bool
+
+
+class RoleUpdateRequest(BaseModel):
+    role: UserRole
