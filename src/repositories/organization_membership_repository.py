@@ -175,3 +175,31 @@ class OrganizationMembershipRepository:
         result = await self.session.execute(stmt)
 
         return result.mappings().one_or_none()
+
+    async def update_membership_role(
+            self,
+            *,
+            target_user_id: UUID,
+            organization_id: UUID,
+            new_role: UserRole
+    ) -> None:
+        """
+        UPDATE organization_memberships
+        SET
+            role = :new_role
+        WHERE
+            user_id = :target_user_id
+            AND organization_id = :organization_id
+            AND removed_at IS NULL;
+        """
+        await self.session.execute(
+            update(OrganizationMembership)
+            .values(
+                role=new_role
+            )
+            .where(
+                OrganizationMembership.user_id == target_user_id,
+                OrganizationMembership.organization_id == organization_id,
+                OrganizationMembership.removed_at.is_(None)
+            )
+        )
