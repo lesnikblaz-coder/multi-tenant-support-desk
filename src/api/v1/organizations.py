@@ -7,6 +7,7 @@ from src.schemas.organization import (
     OrganizationMemberResponse,
     OrganizationMemberRequest,
     MembershipResult,
+    RoleUpdateRequest
 )
 from src.api.dependencies import OrganizationServiceDep, CurrentUserDep
 
@@ -101,6 +102,26 @@ async def get_members(
     return await service.get_members(
         user_id=user.id,
         organization_id=organization_id
+    )
+
+
+@v1organization.patch(
+    "/{organization_id}/members/{user_id}",
+    response_model=OrganizationMemberResponse,
+    status_code=status.HTTP_200_OK
+)
+async def update_membership_role(
+        organization_id: UUID,
+        user_id: UUID,
+        request: RoleUpdateRequest,
+        service: OrganizationServiceDep,
+        user: CurrentUserDep
+) -> OrganizationMemberResponse:
+    return await service.update_membership_role(
+        requester_id=user.id,
+        organization_id=organization_id,
+        target_user_id=user_id,
+        new_role=request.role
     )
 
 
